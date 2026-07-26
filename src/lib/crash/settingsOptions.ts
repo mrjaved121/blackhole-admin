@@ -18,6 +18,6 @@ export const INSTANT_CRASH_RATE_OPTIONS = [3, 4, 5, 6, 7] as const;
 export const DEFAULT_INSTANT_CRASH_RATE: number = 6;
 
 export const MIN_BET_RANGE = { min: 10, max: 50 } as const;
-export const MAX_BET_RANGE = { min: 100, max: 1000 } as const;
-export const DEFAULT_MIN_BET = 20;
-export const DEFAULT_MAX_BET = 500;
+export const MAX_BET_RANGE = { min: 100, max: 20000 } as const;
+export const DEFAULT_MIN_BET = 10;
+export const DEFAULT_MAX_BET = 16000;

@@ -13,6 +13,7 @@ import { findOrCreateGuestPlayer } from "@/lib/mock/playerResolution";
 import { seedGames, seedPlayers, seedTransactions } from "@/lib/mock/seedData";
 import type { CrashRepository } from "@/lib/repositories/types";
 import type {
+  CrashBetFeedEntry,
   CrashHistoryEntry,
   CrashLeaderboard,
   CrashLeaderboardEntry,
@@ -21,6 +22,9 @@ import type {
   Player,
   Transaction,
 } from "@/lib/types";
+
+/** How long a resolved round still counts as "recent" for getLiveBets — see its doc comment. */
+const LIVE_BETS_RESOLVED_WINDOW_MS = 2 * 60 * 1000;
 
 interface RoundRecord {
   id: string;
@@ -330,6 +334,48 @@ export const mockCrashRepository: CrashRepository = {
       totalWagered += round.betAmount;
     }
     return { rounds: entries, activeBets: entries.length, totalWagered, serverTime: new Date().toISOString() };
+  },
+
+  /**
+   * Mock mode has no real Postgres/Realtime `crash_bets` table to read —
+   * this derives the same shape straight from the in-memory `rounds` Map:
+   * still-pending rounds count as "active", and anything resolved within
+   * the last couple minutes stays visible as "won"/"lost" so the feed
+   * doesn't go instantly blank the moment a round settles. Real (Supabase)
+   * mode gets this feed pushed live instead — see supabaseCrashRepository.
+   */
+  async getLiveBets() {
+    await mockLatency();
+    const now = Date.now();
+    const entries: CrashBetFeedEntry[] = [];
+    for (const round of rounds.values()) {
+      settleIfCrashed(round);
+      if (round.status === "pending") {
+        entries.push({
+          id: round.id,
+          roundId: round.id,
+          playerName: seedPlayers.find((p) => p.id === round.playerId)?.displayName ?? "Player",
+          betAmount: round.betAmount,
+          status: "active",
+          createdAt: round.startedAt,
+        });
+        continue;
+      }
+      const resolvedAt = round.resolvedAt ?? round.startedAt;
+      if (now - new Date(resolvedAt).getTime() > LIVE_BETS_RESOLVED_WINDOW_MS) continue;
+      entries.push({
+        id: round.id,
+        roundId: round.id,
+        playerName: seedPlayers.find((p) => p.id === round.playerId)?.displayName ?? "Player",
+        betAmount: round.betAmount,
+        status: round.status === "collected" ? "won" : "lost",
+        resolvedMultiplier: round.resolvedMultiplier,
+        payout: round.payout,
+        createdAt: resolvedAt,
+      });
+    }
+    entries.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return entries.slice(0, 50);
   },
 
   async emergencyStopAll() {

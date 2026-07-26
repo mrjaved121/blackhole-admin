@@ -3,6 +3,7 @@ import type {
   AdminUser,
   AppContent,
   AppContentInput,
+  CrashBetFeedEntry,
   CrashHistoryEntry,
   CrashLeaderboard,
   CrashLiveStatus,
@@ -186,6 +187,15 @@ export interface CrashRepository {
 
   /** Admin-only: every currently still-flying round across all players — backs the live round monitor. */
   getLiveRounds(): Promise<CrashLiveStatus>;
+
+  /**
+   * Public, already-redacted "who's playing right now" feed — recent bets
+   * across all players, active or just-resolved. Backs the mobile app's
+   * Live Members/Live Stats/Live Leaderboard widgets; unlike getLiveRounds
+   * this is safe to expose with no admin session, and unlike getLeaderboard
+   * it includes still-pending (active) bets, not just resolved ones.
+   */
+  getLiveBets(): Promise<CrashBetFeedEntry[]>;
 
   /**
    * Admin-only emergency stop: voids and fully refunds every currently

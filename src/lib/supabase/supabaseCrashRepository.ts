@@ -13,6 +13,7 @@ import { findOrCreateAccountPlayer, resolvePlayer } from "@/lib/supabase/playerR
 import { supabaseCrashSettingsRepository } from "@/lib/supabase/supabaseCrashSettingsRepository";
 import type { CrashRepository } from "@/lib/repositories/types";
 import type {
+  CrashBetFeedEntry,
   CrashHistoryEntry,
   CrashLeaderboard,
   CrashLeaderboardEntry,
@@ -97,6 +98,43 @@ async function findGameId(supabase: SupabaseClient): Promise<string | undefined>
 }
 
 /**
+ * Keeps the public `crash_bets` feed table (Realtime-enabled, safe/redacted
+ * columns only — see the schema note in types.ts's CrashBetFeedEntry) in
+ * sync with the real, authoritative `crash_rounds` table. Deliberately
+ * best-effort: a failure here (e.g. the migration hasn't been run yet)
+ * must never fail the actual bet/collect it's attached to, so errors are
+ * logged and swallowed rather than thrown.
+ */
+async function recordLiveBetPlaced(
+  supabase: SupabaseClient,
+  round: { id: string; player_id: string; bet_amount: number },
+  displayName: string,
+): Promise<void> {
+  const { error } = await supabase.from("crash_bets").insert({
+    round_id: round.id,
+    player_id: round.player_id,
+    display_name: displayName,
+    bet_amount: round.bet_amount,
+    status: "active",
+  });
+  if (error) console.error("crash_bets insert failed (non-fatal):", error.message);
+}
+
+async function recordLiveBetResolved(
+  supabase: SupabaseClient,
+  roundId: string,
+  status: "won" | "lost",
+  resolvedMultiplier: number | null,
+  payout: number | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from("crash_bets")
+    .update({ status, resolved_multiplier: resolvedMultiplier, payout, updated_at: new Date().toISOString() })
+    .eq("round_id", roundId);
+  if (error) console.error("crash_bets update failed (non-fatal):", error.message);
+}
+
+/**
  * A still-flying round (its hidden crash time hasn't passed yet) this
  * player already has, if any — lets a second bet ride the same flight as
  * an earlier one instead of always starting a fresh crash point. Not
@@ -138,7 +176,10 @@ async function settleIfCrashed(supabase: SupabaseClient, round: CrashRoundRow): 
     .select("*")
     .maybeSingle();
   if (error) throw new Error(`Supabase crash.settle failed: ${error.message}`);
-  if (data) return data as CrashRoundRow;
+  if (data) {
+    await recordLiveBetResolved(supabase, round.id, "lost", null, null);
+    return data as CrashRoundRow;
+  }
 
   const { data: fresh, error: freshError } = await supabase
     .from("crash_rounds")
@@ -199,6 +240,7 @@ export const supabaseCrashRepository: CrashRepository = {
       .select("*")
       .single();
     if (roundError) throw new Error(`Supabase crash.placeBet failed: ${roundError.message}`);
+    await recordLiveBetPlaced(supabase, { id: roundId, player_id: player.id, bet_amount: betAmount }, player.display_name);
 
     const newBalance = balance - betAmount;
     const { error: updateError } = await supabase
@@ -262,6 +304,7 @@ export const supabaseCrashRepository: CrashRepository = {
       .maybeSingle();
     if (updateRoundError) throw new Error(`Supabase crash.collect update failed: ${updateRoundError.message}`);
     if (!updatedRound) throw new Error("Round already resolved");
+    await recordLiveBetResolved(supabase, roundId, "won", multiplier, payout);
 
     const newBalance = Number(player.credit_balance) + payout;
     const { error: balanceError } = await supabase
@@ -372,6 +415,30 @@ export const supabaseCrashRepository: CrashRepository = {
       topBets: (topBetsData ?? []).map(toEntry),
     };
     return result;
+  },
+
+  /** Reads straight from the `crash_bets` feed table — see its schema note on CrashBetFeedEntry. */
+  async getLiveBets() {
+    const supabase = getSupabaseServerClient();
+    const { data, error } = await supabase
+      .from("crash_bets")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) throw new Error(`Supabase crash.getLiveBets failed: ${error.message}`);
+
+    return (data ?? []).map(
+      (row): CrashBetFeedEntry => ({
+        id: row.id as string,
+        roundId: row.round_id as string,
+        playerName: row.display_name as string,
+        betAmount: Number(row.bet_amount),
+        status: row.status as CrashBetFeedEntry["status"],
+        resolvedMultiplier: row.resolved_multiplier != null ? Number(row.resolved_multiplier) : undefined,
+        payout: row.payout != null ? Number(row.payout) : undefined,
+        createdAt: row.created_at as string,
+      }),
+    );
   },
 
   async getLiveRounds() {

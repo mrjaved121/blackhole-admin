@@ -376,6 +376,27 @@ export interface CrashLiveStatus {
   serverTime: string;
 }
 
+/**
+ * One row in the public "who's playing right now" feed — backs the mobile
+ * app's Live Members/Live Stats/Live Leaderboard widgets. Deliberately a
+ * much smaller, already-safe-to-broadcast shape than CrashLiveRoundEntry:
+ * this is what Supabase Realtime pushes straight from Postgres (via the
+ * `crash_bets` table), so unlike CrashRoundPublic's `toPublic()` redaction,
+ * there's no application-layer chance to hide anything after the fact —
+ * only fields safe to reveal even for a still-pending bet belong here
+ * (no serverSeed, no crashPoint, no raw playerId).
+ */
+export interface CrashBetFeedEntry {
+  id: string;
+  roundId: string;
+  playerName: string;
+  betAmount: number;
+  status: "active" | "won" | "lost";
+  resolvedMultiplier?: number;
+  payout?: number;
+  createdAt: string;
+}
+
 export type CrossingDifficulty = "easy" | "medium" | "hard" | "hardcore";
 export type CrossingRoundStatus = "pending" | "collected" | "busted";
 
