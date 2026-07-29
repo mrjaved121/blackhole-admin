@@ -11,7 +11,10 @@ import { STARTING_BALANCE } from "@/lib/crash/engine";
 export interface PlayerRow {
   id: string;
   credit_balance: number;
-  slot_balance: number | null;
+  slot_balance: number;
+  slot_free_spins_remaining: number;
+  slot_loss_streak: number;
+  slot_jackpot_pot: number;
   total_wagered: number;
   games_played: number;
   display_name: string;

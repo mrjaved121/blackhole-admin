@@ -220,9 +220,7 @@ export default function PlayersPage() {
               </div>
               <div>
                 <dt className="text-ink-muted">Slot balance</dt>
-                <dd className="mt-0.5 tabular text-ink">
-                  {selected.slotBalance !== undefined ? formatFullCredits(selected.slotBalance) : "Not synced yet"}
-                </dd>
+                <dd className="mt-0.5 tabular text-ink">{formatFullCredits(selected.slotBalance)}</dd>
               </div>
               <div>
                 <dt className="text-ink-muted">Total deposited</dt>

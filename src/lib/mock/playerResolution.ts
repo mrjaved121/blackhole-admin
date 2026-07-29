@@ -1,4 +1,5 @@
 import { STARTING_BALANCE } from "@/lib/crash/engine";
+import { JACKPOT_SEED } from "@/lib/games/slots";
 import { seedPlayers } from "@/lib/mock/seedData";
 import type { Player } from "@/lib/types";
 
@@ -26,6 +27,10 @@ export function findOrCreateGuestPlayer(guestId: string): Player {
     totalWagered: 0,
     totalDeposited: 0,
     gamesPlayed: 0,
+    slotBalance: STARTING_BALANCE,
+    slotFreeSpinsRemaining: 0,
+    slotLossStreak: 0,
+    slotJackpotPot: JACKPOT_SEED,
     country: "Unknown",
     joinedAt: now,
     lastActiveAt: now,

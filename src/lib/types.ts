@@ -34,10 +34,15 @@ export interface Player {
   userId?: string;
   /**
    * The slot machine's server-side balance — a separate economy from
-   * `creditBalance` (Multiplier Climb's), see SlotsRepository. Undefined
-   * means this player has never synced a spin yet.
+   * `creditBalance` (Multiplier Climb's), see SlotsRepository.
    */
-  slotBalance?: number;
+  slotBalance: number;
+  /** Free spins owed to this player (awarded after `slotLossStreak` hits the trigger count) — consumed before `slotBalance` is touched. */
+  slotFreeSpinsRemaining: number;
+  /** Consecutive slot losses since the last free-spin award/win. */
+  slotLossStreak: number;
+  /** This player's own progressive jackpot pot — per-player (mirrors the pre-server-authoritative client behavior), not platform-wide. */
+  slotJackpotPot: number;
 }
 
 export interface SlotSpinEntry {
@@ -59,6 +64,33 @@ export interface SlotStats {
   winCount: number;
   jackpotCount: number;
   netResult: number;
+}
+
+/**
+ * One server-decided spin (src/lib/games/slots.ts) — the mobile app only
+ * renders this, it never picks a grid or a payout itself. `linePayout` is
+ * the paytable win (0 on a loss); `jackpotPayout` is only nonzero when
+ * `isJackpot`, and the two always sum to `totalPayout`, the amount
+ * actually credited to `SlotState.balance`.
+ */
+export interface SlotSpinPublic {
+  /** 3x3, row-major (`grid[row][col]`), symbol ids from src/lib/games/slots.ts's SLOT_SYMBOLS. */
+  grid: string[][];
+  /** (row, col) cells on a winning payline. */
+  winningCells: [number, number][];
+  linePayout: number;
+  jackpotPayout: number;
+  totalPayout: number;
+  isJackpot: boolean;
+  isNearMiss: boolean;
+  isFreeSpin: boolean;
+}
+
+/** A player's current slot-machine state — balance plus the two bonus mechanics (see Player.slotJackpotPot/slotFreeSpinsRemaining). */
+export interface SlotState {
+  balance: number;
+  jackpot: number;
+  freeSpinsRemaining: number;
 }
 
 /** Lucky Wheel and Scratch Card — both server-authoritative "single decision" games sharing one round log. */

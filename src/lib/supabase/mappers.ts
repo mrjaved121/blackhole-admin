@@ -26,7 +26,10 @@ export function mapPlayerRow(row: Record<string, unknown>): Player {
     lastActiveAt: row.last_active_at as string,
     guestId: (row.guest_id as string | null) ?? undefined,
     userId: (row.user_id as string | null) ?? undefined,
-    slotBalance: row.slot_balance != null ? Number(row.slot_balance) : undefined,
+    slotBalance: Number(row.slot_balance ?? 0),
+    slotFreeSpinsRemaining: Number(row.slot_free_spins_remaining ?? 0),
+    slotLossStreak: Number(row.slot_loss_streak ?? 0),
+    slotJackpotPot: Number(row.slot_jackpot_pot ?? 500),
   };
 }
 

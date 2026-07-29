@@ -132,12 +132,17 @@ export const supabaseCrossingRepository: CrossingRepository = {
   },
 
   async placeBet({ guestId, betAmount, difficulty, clientSeed, accessToken }) {
-    const settings = await supabaseCrossingSettingsRepository.get();
+    const supabase = getSupabaseServerClient();
+    // Mutually independent reads fetched concurrently — see the identical
+    // comment in supabaseCrashRepository.placeBet.
+    const [settings, player, gameId] = await Promise.all([
+      supabaseCrossingSettingsRepository.get(),
+      resolvePlayer(supabase, guestId, accessToken),
+      findGameId(supabase),
+    ]);
     if (!Number.isFinite(betAmount) || betAmount < settings.minBet || betAmount > settings.maxBet) {
       throw new Error(`Bet must be between ${settings.minBet} and ${settings.maxBet} credits`);
     }
-    const supabase = getSupabaseServerClient();
-    const player = await resolvePlayer(supabase, guestId, accessToken);
     const balance = Number(player.credit_balance);
     if (balance < betAmount) throw new Error("Insufficient balance");
 
@@ -172,26 +177,28 @@ export const supabaseCrossingRepository: CrossingRepository = {
     if (roundError) throw new Error(`Supabase crossing.placeBet failed: ${roundError.message}`);
 
     const newBalance = balance - betAmount;
-    const { error: updateError } = await supabase
-      .from("players")
-      .update({
-        credit_balance: newBalance,
-        total_wagered: Number(player.total_wagered) + betAmount,
-        games_played: Number(player.games_played) + 1,
-        last_active_at: new Date().toISOString(),
-      })
-      .eq("id", player.id);
-    if (updateError) throw new Error(`Supabase crossing.placeBet balance update failed: ${updateError.message}`);
-
-    const gameId = await findGameId(supabase);
-    await supabase.from("transactions").insert({
-      player_id: player.id,
-      game_id: gameId ?? null,
-      type: "wager",
-      status: "completed",
-      amount: -betAmount,
-    });
-    if (gameId) await incrementGameStats(supabase, gameId, { total_sessions: 1, total_wagered: betAmount });
+    const [updateResult] = await Promise.all([
+      supabase
+        .from("players")
+        .update({
+          credit_balance: newBalance,
+          total_wagered: Number(player.total_wagered) + betAmount,
+          games_played: Number(player.games_played) + 1,
+          last_active_at: new Date().toISOString(),
+        })
+        .eq("id", player.id),
+      supabase.from("transactions").insert({
+        player_id: player.id,
+        game_id: gameId ?? null,
+        type: "wager",
+        status: "completed",
+        amount: -betAmount,
+      }),
+      gameId ? incrementGameStats(supabase, gameId, { total_sessions: 1, total_wagered: betAmount }) : Promise.resolve(),
+    ]);
+    if (updateResult.error) {
+      throw new Error(`Supabase crossing.placeBet balance update failed: ${updateResult.error.message}`);
+    }
 
     return { round: toPublic(round as CrossingRoundRow), balance: newBalance };
   },
@@ -251,21 +258,24 @@ export const supabaseCrossingRepository: CrossingRepository = {
       if (!updated) throw new Error("Round already resolved");
 
       const newBalance = Number(player.credit_balance) + payout;
-      const { error: balanceError } = await supabase
-        .from("players")
-        .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
-        .eq("id", player.id);
-      if (balanceError) throw new Error(`Supabase crossing.advance balance update failed: ${balanceError.message}`);
-
       const gameId = await findGameId(supabase);
-      await supabase.from("transactions").insert({
-        player_id: player.id,
-        game_id: gameId ?? null,
-        type: "payout",
-        status: "completed",
-        amount: payout,
-      });
-      if (gameId) await incrementGameStats(supabase, gameId, { total_payout: payout });
+      const [balanceResult] = await Promise.all([
+        supabase
+          .from("players")
+          .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
+          .eq("id", player.id),
+        supabase.from("transactions").insert({
+          player_id: player.id,
+          game_id: gameId ?? null,
+          type: "payout",
+          status: "completed",
+          amount: payout,
+        }),
+        gameId ? incrementGameStats(supabase, gameId, { total_payout: payout }) : Promise.resolve(),
+      ]);
+      if (balanceResult.error) {
+        throw new Error(`Supabase crossing.advance balance update failed: ${balanceResult.error.message}`);
+      }
 
       return { round: toPublic(updated as CrossingRoundRow), balance: newBalance };
     }
@@ -285,7 +295,13 @@ export const supabaseCrossingRepository: CrossingRepository = {
 
   async cashout({ guestId, roundId, accessToken }) {
     const supabase = getSupabaseServerClient();
-    const player = await resolvePlayer(supabase, guestId, accessToken);
+    // settings/gameId don't depend on the round lookup below, so fetch all
+    // three concurrently rather than sequentially.
+    const [player, settings, gameId] = await Promise.all([
+      resolvePlayer(supabase, guestId, accessToken),
+      supabaseCrossingSettingsRepository.get(),
+      findGameId(supabase),
+    ]);
 
     const { data: roundRow, error: roundError } = await supabase
       .from("crossing_rounds")
@@ -299,7 +315,6 @@ export const supabaseCrossingRepository: CrossingRepository = {
     if (round.status !== "pending") throw new Error("Round already resolved");
     if (round.current_lane < 1) throw new Error("Advance at least one lane before cashing out");
 
-    const settings = await supabaseCrossingSettingsRepository.get();
     const ladder = buildLadder(round.lane_count, Number(round.rtp), Number(round.bust_pct));
     const multiplier = ladder[round.current_lane - 1];
     const payout = Math.min(Math.floor(Number(round.bet_amount) * multiplier), settings.maxWin);
@@ -320,21 +335,23 @@ export const supabaseCrossingRepository: CrossingRepository = {
     if (!updatedRound) throw new Error("Round already resolved");
 
     const newBalance = Number(player.credit_balance) + payout;
-    const { error: balanceError } = await supabase
-      .from("players")
-      .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
-      .eq("id", player.id);
-    if (balanceError) throw new Error(`Supabase crossing.cashout balance update failed: ${balanceError.message}`);
-
-    const gameId = await findGameId(supabase);
-    await supabase.from("transactions").insert({
-      player_id: player.id,
-      game_id: gameId ?? null,
-      type: "payout",
-      status: "completed",
-      amount: payout,
-    });
-    if (gameId) await incrementGameStats(supabase, gameId, { total_payout: payout });
+    const [balanceResult] = await Promise.all([
+      supabase
+        .from("players")
+        .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
+        .eq("id", player.id),
+      supabase.from("transactions").insert({
+        player_id: player.id,
+        game_id: gameId ?? null,
+        type: "payout",
+        status: "completed",
+        amount: payout,
+      }),
+      gameId ? incrementGameStats(supabase, gameId, { total_payout: payout }) : Promise.resolve(),
+    ]);
+    if (balanceResult.error) {
+      throw new Error(`Supabase crossing.cashout balance update failed: ${balanceResult.error.message}`);
+    }
 
     return { round: toPublic(updatedRound as CrossingRoundRow), balance: newBalance };
   },

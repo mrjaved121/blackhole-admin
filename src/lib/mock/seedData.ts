@@ -1,3 +1,4 @@
+import { JACKPOT_SEED } from "@/lib/games/slots";
 import { mulberry32 } from "@/lib/utils";
 import type {
   Game,
@@ -94,6 +95,10 @@ function buildPlayers(count: number): Player[] {
       totalWagered,
       totalDeposited: Math.round(totalWagered * (0.4 + rand() * 0.5)),
       gamesPlayed: randInt(1, 900),
+      slotBalance: randInt(0, 5000),
+      slotFreeSpinsRemaining: rand() < 0.1 ? randInt(1, 5) : 0,
+      slotLossStreak: randInt(0, 2),
+      slotJackpotPot: JACKPOT_SEED + randInt(0, 2000),
       country: pick(COUNTRIES),
       joinedAt: daysAgoIso(joinedDaysAgo),
       lastActiveAt: daysAgoIso(randInt(0, Math.min(joinedDaysAgo, 21))),

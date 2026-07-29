@@ -1,4 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  FREE_SPINS_AWARDED,
+  FREE_SPINS_MULTIPLIER,
+  FREE_SPINS_TRIGGER_COUNT,
+  JACKPOT_CONTRIBUTION_RATE,
+  JACKPOT_SEED,
+  spinSlots,
+} from "@/lib/games/slots";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { mapSlotSpinRow } from "@/lib/supabase/mappers";
 import { resolvePlayer } from "@/lib/supabase/playerResolution";
@@ -10,81 +18,165 @@ async function findSlotGameId(supabase: SupabaseClient): Promise<string | undefi
 }
 
 export const supabaseSlotsRepository: SlotsRepository = {
-  async recordSpin({ guestId, accessToken, bet, winAmount, isWin, isJackpot, outcome, symbols, clientBalance }) {
+  async getOrCreatePlayerState({ guestId, accessToken }) {
     const supabase = getSupabaseServerClient();
     const player = await resolvePlayer(supabase, guestId, accessToken);
+    return {
+      playerId: player.id,
+      balance: Number(player.slot_balance),
+      jackpot: Number(player.slot_jackpot_pot),
+      freeSpinsRemaining: Number(player.slot_free_spins_remaining),
+    };
+  },
 
-    // Null slot_balance means this row has never synced a spin before —
-    // seed it from the device's existing local progress instead of
-    // resetting a player who already had local-only history. After that,
-    // the server is authoritative and clientBalance is only ever a
-    // reported figure, never trusted for the balance math.
-    const isFirstSync = player.slot_balance === null;
-    const newBalance = isFirstSync
-      ? Math.max(0, Math.round(clientBalance))
-      : Math.max(0, Number(player.slot_balance) - bet + winAmount);
+  async play({ guestId, accessToken, bet }) {
+    if (!Number.isFinite(bet) || bet <= 0) throw new Error("bet must be a positive number");
 
-    const { error: updateError } = await supabase
-      .from("players")
-      .update({
-        slot_balance: newBalance,
-        total_wagered: Number(player.total_wagered) + bet,
-        games_played: Number(player.games_played) + 1,
-        last_active_at: new Date().toISOString(),
-      })
-      .eq("id", player.id);
-    if (updateError) throw new Error(`Supabase slots.recordSpin balance update failed: ${updateError.message}`);
+    const supabase = getSupabaseServerClient();
+    // player and gameId are independent lookups.
+    const [player, gameId] = await Promise.all([resolvePlayer(supabase, guestId, accessToken), findSlotGameId(supabase)]);
 
-    const { error: historyError } = await supabase.from("spin_history").insert({
-      player_id: player.id,
-      bet,
-      win_amount: winAmount,
-      is_win: isWin,
-      jackpot_hit: isJackpot,
-      outcome,
-      symbols,
-    });
-    if (historyError) throw new Error(`Supabase slots.recordSpin history insert failed: ${historyError.message}`);
+    const isFreeSpin = Number(player.slot_free_spins_remaining) > 0;
+    const betCharged = isFreeSpin ? 0 : bet;
+    if (!isFreeSpin && bet > Number(player.slot_balance)) throw new Error("Insufficient balance");
 
-    const gameId = await findSlotGameId(supabase);
-    if (gameId) {
-      if (bet > 0) {
-        await supabase.from("transactions").insert({
-          player_id: player.id,
-          game_id: gameId,
-          type: "wager",
-          status: "completed",
-          amount: -bet,
-        });
-      }
-      if (winAmount > 0) {
-        await supabase.from("transactions").insert({
-          player_id: player.id,
-          game_id: gameId,
-          type: isJackpot ? "bonus" : "payout",
-          status: "completed",
-          amount: winAmount,
-        });
-      }
+    const outcome = spinSlots({ bet, payoutMultiplier: isFreeSpin ? FREE_SPINS_MULTIPLIER : 1.0 });
 
-      const { data: gameRow } = await supabase
-        .from("games")
-        .select("total_sessions, total_wagered, total_payout")
-        .eq("id", gameId)
-        .maybeSingle();
-      if (gameRow) {
-        await supabase
-          .from("games")
-          .update({
-            total_sessions: Number(gameRow.total_sessions) + 1,
-            total_wagered: Number(gameRow.total_wagered) + bet,
-            total_payout: Number(gameRow.total_payout) + winAmount,
-          })
-          .eq("id", gameId);
-      }
+    let jackpotPot = Number(player.slot_jackpot_pot);
+    let jackpotPayout = 0;
+    if (outcome.isJackpot) {
+      jackpotPayout = jackpotPot;
+      jackpotPot = JACKPOT_SEED;
+    } else {
+      jackpotPot += Math.round(bet * JACKPOT_CONTRIBUTION_RATE);
+    }
+    const totalPayout = outcome.totalPayout + jackpotPayout;
+    const won = totalPayout > 0;
+
+    let lossStreak = won ? 0 : Number(player.slot_loss_streak) + 1;
+    let freeSpinsRemaining = isFreeSpin
+      ? Number(player.slot_free_spins_remaining) - 1
+      : Number(player.slot_free_spins_remaining);
+    if (lossStreak >= FREE_SPINS_TRIGGER_COUNT) {
+      freeSpinsRemaining += FREE_SPINS_AWARDED;
+      lossStreak = 0;
     }
 
-    return { balance: newBalance };
+    const newBalance = Number(player.slot_balance) - betCharged + totalPayout;
+    const middleRow = outcome.grid[1];
+
+    // Balance debit, spin-history log, wager/payout transactions, and the
+    // games-aggregate read are all independent of each other's results —
+    // batching them cuts this call's critical path from up to 8 sequential
+    // Supabase round-trips down to about 3.
+    const [updateResult, historyResult, , , gameRow] = await Promise.all([
+      supabase
+        .from("players")
+        .update({
+          slot_balance: newBalance,
+          slot_jackpot_pot: jackpotPot,
+          slot_free_spins_remaining: freeSpinsRemaining,
+          slot_loss_streak: lossStreak,
+          total_wagered: Number(player.total_wagered) + betCharged,
+          games_played: Number(player.games_played) + 1,
+          last_active_at: new Date().toISOString(),
+        })
+        .eq("id", player.id),
+      supabase.from("spin_history").insert({
+        player_id: player.id,
+        bet: betCharged,
+        win_amount: totalPayout,
+        is_win: won,
+        jackpot_hit: outcome.isJackpot,
+        outcome: middleRow.join(" "),
+        symbols: middleRow,
+      }),
+      gameId && betCharged > 0
+        ? supabase.from("transactions").insert({
+            player_id: player.id,
+            game_id: gameId,
+            type: "wager",
+            status: "completed",
+            amount: -betCharged,
+          })
+        : Promise.resolve(),
+      gameId && totalPayout > 0
+        ? supabase.from("transactions").insert({
+            player_id: player.id,
+            game_id: gameId,
+            type: outcome.isJackpot ? "bonus" : "payout",
+            status: "completed",
+            amount: totalPayout,
+          })
+        : Promise.resolve(),
+      gameId
+        ? supabase.from("games").select("total_sessions, total_wagered, total_payout").eq("id", gameId).maybeSingle()
+        : Promise.resolve(null),
+    ]);
+    if (updateResult.error) throw new Error(`Supabase slots.play balance update failed: ${updateResult.error.message}`);
+    if (historyResult.error) {
+      throw new Error(`Supabase slots.play history insert failed: ${historyResult.error.message}`);
+    }
+
+    if (gameId && gameRow?.data) {
+      await supabase
+        .from("games")
+        .update({
+          total_sessions: Number(gameRow.data.total_sessions) + 1,
+          total_wagered: Number(gameRow.data.total_wagered) + betCharged,
+          total_payout: Number(gameRow.data.total_payout) + totalPayout,
+        })
+        .eq("id", gameId);
+    }
+
+    return {
+      spin: {
+        grid: outcome.grid,
+        winningCells: outcome.winningCells,
+        linePayout: outcome.totalPayout,
+        jackpotPayout,
+        totalPayout,
+        isJackpot: outcome.isJackpot,
+        isNearMiss: outcome.isNearMiss,
+        isFreeSpin,
+      },
+      balance: newBalance,
+      jackpot: jackpotPot,
+      freeSpinsRemaining,
+    };
+  },
+
+  async grantBonus({ guestId, accessToken, amount, reason }) {
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("amount must be a positive number");
+
+    const supabase = getSupabaseServerClient();
+    const player = await resolvePlayer(supabase, guestId, accessToken);
+    const newBalance = Number(player.slot_balance) + amount;
+
+    const [updateResult] = await Promise.all([
+      supabase
+        .from("players")
+        .update({ slot_balance: newBalance, last_active_at: new Date().toISOString() })
+        .eq("id", player.id),
+      (async () => {
+        const gameId = await findSlotGameId(supabase);
+        await supabase.from("transactions").insert({
+          player_id: player.id,
+          game_id: gameId ?? null,
+          type: "bonus",
+          status: "completed",
+          amount,
+          note: reason,
+        });
+      })(),
+    ]);
+    if (updateResult.error) throw new Error(`Supabase slots.grantBonus balance update failed: ${updateResult.error.message}`);
+
+    return {
+      balance: newBalance,
+      jackpot: Number(player.slot_jackpot_pot),
+      freeSpinsRemaining: Number(player.slot_free_spins_remaining),
+    };
   },
 
   async getStats(playerId) {

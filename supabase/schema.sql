@@ -118,13 +118,16 @@ alter table players add column if not exists guest_id text unique;
 alter table players add column if not exists user_id uuid references auth.users(id) on delete set null;
 create unique index if not exists players_user_id_idx on players (user_id) where user_id is not null;
 
--- The slot machine's server-side mirror (see supabaseSlotsRepository.ts).
--- Null (not 0) means this player has never synced a spin yet — the first
--- sync seeds it from the device's existing local balance instead of
--- resetting it, since the slot machine had local-only progress before
--- this column existed. Kept separate from credit_balance (Multiplier
--- Climb's economy) deliberately — the two games' coins aren't merged.
-alter table players add column if not exists slot_balance numeric;
+-- The slot machine's balance + bonus-mechanic state (see
+-- supabaseSlotsRepository.ts and src/lib/games/slots.ts). Kept separate
+-- from credit_balance (Multiplier Climb's economy) deliberately — the two
+-- games' coins aren't merged. slot_jackpot_pot is per-player (mirrors the
+-- old client-local jackpot exactly, just moved server-side) rather than a
+-- platform-wide shared pot.
+alter table players add column if not exists slot_balance numeric not null default 100;
+alter table players add column if not exists slot_free_spins_remaining integer not null default 0;
+alter table players add column if not exists slot_loss_streak integer not null default 0;
+alter table players add column if not exists slot_jackpot_pot numeric not null default 500;
 
 create table if not exists crash_rounds (
   id uuid primary key default gen_random_uuid(),
@@ -223,10 +226,9 @@ create table if not exists crossing_settings (
 
 insert into crossing_settings (id) values ('default') on conflict (id) do nothing;
 
--- Slot machine spin log (see supabaseSlotsRepository.ts). The actual RNG
--- outcome is decided client-side (unchanged game logic, see the mobile
--- app's SpinEngine) — this table is the audit trail + balance ledger, not
--- what decides a spin.
+-- Slot machine spin log (see supabaseSlotsRepository.ts). The RNG outcome
+-- is decided server-side (src/lib/games/slots.ts) — the mobile app only
+-- renders whatever a spin's response contains, same as crash/crossing.
 create table if not exists spin_history (
   id uuid primary key default gen_random_uuid(),
   player_id uuid not null references players(id) on delete cascade,

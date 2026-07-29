@@ -31,6 +31,8 @@ import type {
   PurchaseGuideEntry,
   RetentionCohort,
   SlotSpinEntry,
+  SlotSpinPublic,
+  SlotState,
   SlotStats,
   Transaction,
   TransactionStatus,
@@ -314,32 +316,36 @@ export interface CrossingSettingsRepository {
 }
 
 /**
- * Server-side counterpart to the slot machine. Unlike CrashRepository,
- * the RNG/payout decision itself still happens client-side (unchanged —
- * see the mobile app's SpinEngine); this repository only records what
- * already happened and keeps a server-side mirror of the balance, so it
- * never "rejects" a spin the way `CrashRepository.placeBet` can.
+ * Server-side implementation of the slot machine. Like CrashRepository,
+ * the mobile app never computes a spin itself — the RNG lives in
+ * src/lib/games/slots.ts; this repository is the bet-validate/balance/
+ * jackpot/free-spin/transaction plumbing around it. Kept as its own
+ * repository (rather than folded into GameRoundRepository) because it
+ * owns two bits of state wheel/scratch don't have: a per-player jackpot
+ * pot and a free-spin/loss-streak bonus mechanic.
  */
 export interface SlotsRepository {
+  /** Fetches (creating on first sight) the current slot state — mirrors CrashRepository.getOrCreatePlayerBalance. */
+  getOrCreatePlayerState(params: { guestId: string; accessToken?: string }): Promise<SlotState & { playerId: string }>;
+
   /**
-   * Records one already-resolved spin and returns the authoritative new
-   * balance. `clientBalance` (the player's local balance right after this
-   * spin) seeds the server balance the *first* time this player syncs —
-   * after that, the server is authoritative and `clientBalance` is
-   * ignored. Same `accessToken`-over-`guestId` resolution as
-   * CrashRepository; see playerResolution.ts.
+   * Validates the bet (skipped if a free spin is being consumed), decides
+   * the outcome via src/lib/games/slots.ts, applies payout/jackpot/
+   * free-spin/loss-streak bookkeeping, and logs the result. Throws a
+   * plain, client-safe Error if the bet exceeds the balance and no free
+   * spin is available.
    */
-  recordSpin(params: {
-    guestId: string;
-    accessToken?: string;
-    bet: number;
-    winAmount: number;
-    isWin: boolean;
-    isJackpot: boolean;
-    outcome: string;
-    symbols: string[];
-    clientBalance: number;
-  }): Promise<{ balance: number }>;
+  play(params: { guestId: string; accessToken?: string; bet: number }): Promise<{ spin: SlotSpinPublic } & SlotState>;
+
+  /**
+   * Credits `amount` to slot_balance outside the spin flow — mission
+   * rewards, achievement/daily-bonus claims, etc. Exists because
+   * slot_balance is otherwise fully server-authoritative (see `play`); a
+   * client-only balance bump would just get overwritten by the next spin
+   * or state fetch. `reason` is freeform (e.g. `"mission:daily_spin_10"`),
+   * stored as the transaction's note for admin visibility, not validated.
+   */
+  grantBonus(params: { guestId: string; accessToken?: string; amount: number; reason: string }): Promise<SlotState>;
 
   getStats(playerId: string): Promise<SlotStats>;
 

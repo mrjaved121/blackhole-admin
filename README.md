@@ -19,7 +19,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000 — you'll be redirected to `/login`. The app runs
+Open http://localhost:3010 — you'll be redirected to `/login`. The app runs
 entirely offline out of the box against an in-memory mock dataset (340
 players, 12 games, ~2,400 transactions), so no setup is required to explore
 it.
@@ -128,7 +128,7 @@ keep in sync. `DATA_SOURCE=mock` keeps rounds/players in an in-memory Map
 `supabase/schema.sql`) plus the existing `players`/`transactions` tables.
 
 Point the mobile app at this server with `--dart-define=API_BASE_URL=...`
-(see `blackhole_app`'s README) — e.g. `http://10.0.2.2:3000` to reach a
+(see `blackhole_app`'s README) — e.g. `http://10.0.2.2:3010` to reach a
 `next dev` server running on the host machine from the Android emulator.
 
 ## Environment variables

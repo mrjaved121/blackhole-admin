@@ -31,7 +31,11 @@ function resolveOutcome(gameType: GameRoundType, bet: number): { result: unknown
 export const supabaseGameRoundRepository: GameRoundRepository = {
   async play({ gameType, guestId, accessToken, bet }) {
     const supabase = getSupabaseServerClient();
-    const player = await resolvePlayer(supabase, guestId, accessToken);
+    // player and gameId are independent lookups.
+    const [player, gameId] = await Promise.all([
+      resolvePlayer(supabase, guestId, accessToken),
+      findGameId(supabase, gameType),
+    ]);
     const balance = Number(player.credit_balance);
     if (balance < bet) throw new Error("Insufficient balance");
 
@@ -40,60 +44,70 @@ export const supabaseGameRoundRepository: GameRoundRepository = {
     const { result, winAmount } = resolveOutcome(gameType, bet);
     const newBalance = balance - bet + winAmount;
 
-    const { error: balanceError } = await supabase
-      .from("players")
-      .update({
-        credit_balance: newBalance,
-        total_wagered: Number(player.total_wagered) + bet,
-        games_played: Number(player.games_played) + 1,
-        last_active_at: new Date().toISOString(),
-      })
-      .eq("id", player.id);
-    if (balanceError) throw new Error(`Supabase gameRound.play balance update failed: ${balanceError.message}`);
-
-    const { data: round, error: roundError } = await supabase
-      .from("game_rounds")
-      .insert({ player_id: player.id, game_type: gameType, bet_amount: bet, win_amount: winAmount, result })
-      .select("id")
-      .single();
-    if (roundError) throw new Error(`Supabase gameRound.play round insert failed: ${roundError.message}`);
-
-    const gameId = await findGameId(supabase, gameType);
-    let transactionId = round.id as string;
-    if (gameId) {
-      const { data: wagerTxn, error: wagerError } = await supabase
-        .from("transactions")
-        .insert({ player_id: player.id, game_id: gameId, type: "wager", status: "completed", amount: -bet })
+    // The balance debit, the round-history insert, the wager transaction,
+    // and the games-aggregate read are all independent of each other's
+    // results — batching them cuts this call's critical path from up to 8
+    // sequential Supabase round-trips down to about 3.
+    const [balanceResult, roundResult, wagerResult, gameRow] = await Promise.all([
+      supabase
+        .from("players")
+        .update({
+          credit_balance: newBalance,
+          total_wagered: Number(player.total_wagered) + bet,
+          games_played: Number(player.games_played) + 1,
+          last_active_at: new Date().toISOString(),
+        })
+        .eq("id", player.id),
+      supabase
+        .from("game_rounds")
+        .insert({ player_id: player.id, game_type: gameType, bet_amount: bet, win_amount: winAmount, result })
         .select("id")
-        .single();
-      if (wagerError) throw new Error(`Supabase gameRound.play wager insert failed: ${wagerError.message}`);
-      transactionId = wagerTxn.id as string;
+        .single(),
+      gameId
+        ? supabase
+            .from("transactions")
+            .insert({ player_id: player.id, game_id: gameId, type: "wager", status: "completed", amount: -bet })
+            .select("id")
+            .single()
+        : Promise.resolve(null),
+      gameId
+        ? supabase.from("games").select("total_sessions, total_wagered, total_payout").eq("id", gameId).maybeSingle()
+        : Promise.resolve(null),
+    ]);
+    if (balanceResult.error) {
+      throw new Error(`Supabase gameRound.play balance update failed: ${balanceResult.error.message}`);
+    }
+    if (roundResult.error) throw new Error(`Supabase gameRound.play round insert failed: ${roundResult.error.message}`);
 
-      if (winAmount > 0) {
-        await supabase.from("transactions").insert({
-          player_id: player.id,
-          game_id: gameId,
-          type: "payout",
-          status: "completed",
-          amount: winAmount,
-        });
-      }
+    let transactionId = roundResult.data.id as string;
+    if (gameId) {
+      if (wagerResult?.error) throw new Error(`Supabase gameRound.play wager insert failed: ${wagerResult.error.message}`);
+      transactionId = wagerResult!.data!.id as string;
 
-      const { data: gameRow } = await supabase
-        .from("games")
-        .select("total_sessions, total_wagered, total_payout")
-        .eq("id", gameId)
-        .maybeSingle();
-      if (gameRow) {
-        await supabase
-          .from("games")
-          .update({
-            total_sessions: Number(gameRow.total_sessions) + 1,
-            total_wagered: Number(gameRow.total_wagered) + bet,
-            total_payout: Number(gameRow.total_payout) + winAmount,
-          })
-          .eq("id", gameId);
-      }
+      // Best-effort follow-ups (payout log + games aggregate), same
+      // never-block-the-response leniency the original sequential code had
+      // (neither's error was checked there either).
+      await Promise.all([
+        winAmount > 0
+          ? supabase.from("transactions").insert({
+              player_id: player.id,
+              game_id: gameId,
+              type: "payout",
+              status: "completed",
+              amount: winAmount,
+            })
+          : Promise.resolve(),
+        gameRow?.data
+          ? supabase
+              .from("games")
+              .update({
+                total_sessions: Number(gameRow.data.total_sessions) + 1,
+                total_wagered: Number(gameRow.data.total_wagered) + bet,
+                total_payout: Number(gameRow.data.total_payout) + winAmount,
+              })
+              .eq("id", gameId)
+          : Promise.resolve(),
+      ]);
     }
 
     return { result, winAmount, newBalance, transactionId };
