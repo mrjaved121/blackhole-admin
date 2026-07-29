@@ -118,6 +118,13 @@ alter table players add column if not exists guest_id text unique;
 alter table players add column if not exists user_id uuid references auth.users(id) on delete set null;
 create unique index if not exists players_user_id_idx on players (user_id) where user_id is not null;
 
+-- Self-reported at sign-up (blackhole_app's login_screen.dart) — required,
+-- but NOT SMS-verified; no SMS provider is connected to this project.
+-- resolvePlayer() (src/lib/supabase/playerResolution.ts) requires every
+-- account to have one on file (read fresh from the auth user's metadata,
+-- not this mirrored column) before any game route will serve it.
+alter table players add column if not exists phone text unique;
+
 -- The slot machine's balance + bonus-mechanic state (see
 -- supabaseSlotsRepository.ts and src/lib/games/slots.ts). Kept separate
 -- from credit_balance (Multiplier Climb's economy) deliberately — the two

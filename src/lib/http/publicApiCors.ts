@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { PlayerAuthError } from "@/lib/supabase/playerResolution";
 
 /**
  * The `/api/games/**` routes are called directly by the mobile app (and
@@ -26,8 +27,20 @@ export function corsPreflight(): NextResponse {
   return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
 }
 
-/** Maps a thrown `Error`'s message to a 400 (client/business error) response. */
+/**
+ * Maps a thrown `Error`'s message to an error response. A PlayerAuthError
+ * (thrown by resolvePlayer for every player-facing route) always maps to
+ * 401/403 regardless of the caller's `status` default — that's what makes
+ * "sign in" / "verify your phone" distinguishable from an ordinary 400/500
+ * on the client, no matter which route threw it.
+ */
 export function corsError(error: unknown, status = 400): NextResponse {
+  if (error instanceof PlayerAuthError) {
+    // AUTH_REQUIRED (no/invalid session) vs PHONE_REQUIRED (signed in, no
+    // phone on file) — both come from resolvePlayer, see its doc comment.
+    const mappedStatus = error.code === "AUTH_REQUIRED" ? 401 : 403;
+    return corsJson({ error: error.message, code: error.code }, { status: mappedStatus });
+  }
   const message = error instanceof Error ? error.message : "Unexpected error";
   return corsJson({ error: message }, { status });
 }
