@@ -16,7 +16,11 @@ import type { Paginated, ScratchSettings, Transaction } from "@/lib/types";
 export default function ScratchControlsPage() {
   const [tick, setTick] = useState(0);
 
-  const { data: txData, isLoading: txLoading } = useApi<Paginated<Transaction>>(
+  const {
+    data: txData,
+    error: txError,
+    isLoading: txLoading,
+  } = useApi<Paginated<Transaction>>(
     `/api/transactions?search=${encodeURIComponent("Scratch Card")}&pageSize=10&_r=${tick}`,
   );
 
@@ -58,7 +62,13 @@ export default function ScratchControlsPage() {
               </tr>
             </thead>
             <tbody>
-              {txLoading || !txData ? (
+              {txError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-10 text-center text-critical">
+                    {txError}
+                  </td>
+                </tr>
+              ) : txLoading || !txData ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i} className="border-b border-line">
                     <td className="px-4 py-3" colSpan={5}>

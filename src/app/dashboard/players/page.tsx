@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Plus } from "lucide-react";
 import { useApi } from "@/lib/hooks/useApi";
 import { Card } from "@/components/ui/Card";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -8,11 +9,13 @@ import { SearchInput } from "@/components/ui/SearchInput";
 import { Pagination } from "@/components/ui/Pagination";
 import { Drawer } from "@/components/ui/Drawer";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Button } from "@/components/ui/Button";
 import { PlayerStatusSelect } from "@/components/players/PlayerStatusSelect";
 import { AddCoinsForm } from "@/components/players/AddCoinsForm";
+import { AddPlayerModal } from "@/components/players/AddPlayerModal";
 import { playerStatusVisual } from "@/lib/status";
 import { formatDate, formatFullCredits, formatCredits, formatRelativeTime } from "@/lib/utils";
-import type { Paginated, Player, PlayerStatus } from "@/lib/types";
+import type { NewPlayerInput, Paginated, Player, PlayerStatus } from "@/lib/types";
 
 const PAGE_SIZE = 10;
 
@@ -23,6 +26,7 @@ export default function PlayersPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState<Player | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
 
   const params = new URLSearchParams();
   if (search) params.set("search", search);
@@ -48,6 +52,19 @@ export default function PlayersPage() {
     } finally {
       setUpdatingId(null);
     }
+  }
+
+  async function handleCreatePlayer(input: NewPlayerInput) {
+    const res = await fetch("/api/players", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error ?? "Request failed.");
+    setAddModalOpen(false);
+    setPage(1);
+    setRefreshKey((k) => k + 1);
   }
 
   async function handleAdjustBalance(playerId: string, params: { amount: number; note?: string }) {
@@ -92,6 +109,9 @@ export default function PlayersPage() {
             <option value="suspended">Suspended</option>
             <option value="banned">Banned</option>
           </select>
+          <Button onClick={() => setAddModalOpen(true)}>
+            <Plus className="size-4" /> Add player
+          </Button>
         </div>
       </div>
 
@@ -246,6 +266,8 @@ export default function PlayersPage() {
           </div>
         )}
       </Drawer>
+
+      <AddPlayerModal open={addModalOpen} onClose={() => setAddModalOpen(false)} onSubmit={handleCreatePlayer} />
     </div>
   );
 }

@@ -16,10 +16,16 @@ export const supabasePlayersRepository: PlayersRepository = {
 
     if (status) query = query.eq("status", status);
     if (search && search.trim()) {
+      // `id` is a uuid column — ilike has no uuid overload (Postgres would
+      // reject the whole query with "operator does not exist: uuid ~~*
+      // unknown"), so it only participates via exact match, and only when
+      // `search` looks like a uuid. See supabaseTransactionsRepository.list
+      // for the same fix applied to a uuid id column.
       const q = search.trim();
-      query = query.or(
-        `display_name.ilike.%${q}%,email.ilike.%${q}%,id.ilike.%${q}%`,
-      );
+      const looksLikeUuid = /^[0-9a-f-]{8,36}$/i.test(q);
+      const clauses = [`display_name.ilike.%${q}%`, `email.ilike.%${q}%`];
+      if (looksLikeUuid) clauses.push(`id.eq.${q}`);
+      query = query.or(clauses.join(","));
     }
 
     const { data, error, count } = await query;
@@ -32,6 +38,28 @@ export const supabasePlayersRepository: PlayersRepository = {
     const { data, error } = await supabase.from("players").select("*").eq("id", id).maybeSingle();
     if (error) throw new Error(`Supabase players.getById failed: ${error.message}`);
     return data ? mapPlayerRow(data) : null;
+  },
+
+  async create({ displayName, email, country, creditBalance }) {
+    const supabase = getSupabaseServerClient();
+    const { data, error } = await supabase
+      .from("players")
+      .insert({
+        display_name: displayName,
+        email,
+        country: country ?? "Unknown",
+        credit_balance: creditBalance ?? 0,
+      })
+      .select("*")
+      .single();
+    if (error) {
+      // 23505 = unique_violation — the players.email column has a unique
+      // constraint (see supabase/schema.sql). Surface it as a plain,
+      // client-safe message instead of the raw Postgres error.
+      if (error.code === "23505") throw new Error(`A player with email ${email} already exists`);
+      throw new Error(`Supabase players.create failed: ${error.message}`);
+    }
+    return mapPlayerRow(data);
   },
 
   async updateStatus(id: string, status) {

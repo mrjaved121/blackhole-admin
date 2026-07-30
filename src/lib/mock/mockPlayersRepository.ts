@@ -39,6 +39,34 @@ export const mockPlayersRepository: PlayersRepository = {
     return players.find((p) => p.id === id) ?? null;
   },
 
+  async create({ displayName, email, country, creditBalance }) {
+    await mockLatency();
+    if (players.some((p) => p.email.toLowerCase() === email.toLowerCase())) {
+      throw new Error(`A player with email ${email} already exists`);
+    }
+    const now = new Date().toISOString();
+    const player: Player = {
+      id: randomUUID(),
+      displayName,
+      email,
+      status: "active",
+      vipTier: "bronze",
+      creditBalance: creditBalance ?? 0,
+      totalWagered: 0,
+      totalDeposited: 0,
+      gamesPlayed: 0,
+      country: country ?? "Unknown",
+      joinedAt: now,
+      lastActiveAt: now,
+      slotBalance: 0,
+      slotFreeSpinsRemaining: 0,
+      slotLossStreak: 0,
+      slotJackpotPot: 0,
+    };
+    players.push(player);
+    return player;
+  },
+
   async updateStatus(id: string, status) {
     await mockLatency();
     const player = players.find((p) => p.id === id);

@@ -45,6 +45,14 @@ export interface Player {
   slotJackpotPot: number;
 }
 
+/** Admin-provisioned player (e.g. a support/test account) — has neither guestId nor userId until a device/login links to it. */
+export type NewPlayerInput = {
+  displayName: string;
+  email: string;
+  country?: string;
+  creditBalance?: number;
+};
+
 export interface SlotSpinEntry {
   id: string;
   playerId: string;

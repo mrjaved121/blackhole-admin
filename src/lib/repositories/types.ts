@@ -23,6 +23,7 @@ import type {
   KpiSummary,
   NewGameInput,
   NewNewsInput,
+  NewPlayerInput,
   NewPurchaseGuideInput,
   NewsItem,
   Paginated,
@@ -53,6 +54,8 @@ export interface PlayersListParams {
 export interface PlayersRepository {
   list(params: PlayersListParams): Promise<Paginated<Player>>;
   getById(id: string): Promise<Player | null>;
+  /** Provisions a player with no device/login attached yet — e.g. a support or test account. Throws a plain, client-safe Error if `email` is already taken. */
+  create(input: NewPlayerInput): Promise<Player>;
   updateStatus(id: string, status: PlayerStatus): Promise<Player>;
   /**
    * Credits (positive `amount`) or debits (negative) a player's balance,

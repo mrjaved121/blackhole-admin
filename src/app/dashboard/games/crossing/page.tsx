@@ -32,7 +32,11 @@ export default function CrossingControlsPage() {
   }, []);
 
   const { data: live, isLoading: liveLoading } = useApi<CrossingLiveStatus>(`/api/games/crossing/live?_r=${tick}`);
-  const { data: txData, isLoading: txLoading } = useApi<Paginated<Transaction>>(
+  const {
+    data: txData,
+    error: txError,
+    isLoading: txLoading,
+  } = useApi<Paginated<Transaction>>(
     `/api/transactions?search=${encodeURIComponent("Multiplier Crossing")}&pageSize=10&_r=${tick}`,
   );
 
@@ -75,7 +79,13 @@ export default function CrossingControlsPage() {
               </tr>
             </thead>
             <tbody>
-              {txLoading || !txData ? (
+              {txError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-10 text-center text-critical">
+                    {txError}
+                  </td>
+                </tr>
+              ) : txLoading || !txData ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i} className="border-b border-line">
                     <td className="px-4 py-3" colSpan={5}>
