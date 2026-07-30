@@ -2,8 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { mapGameRoundRow } from "@/lib/supabase/mappers";
 import { resolvePlayer } from "@/lib/supabase/playerResolution";
-import { MAX_SCRATCH_COST, MIN_SCRATCH_COST, playScratch } from "@/lib/games/scratch";
-import { MAX_WHEEL_BET, MIN_WHEEL_BET, spinWheel } from "@/lib/games/wheel";
+import { resolveGameRoundOutcome } from "@/lib/games/resolveGameRoundOutcome";
 import type { GameRoundRepository } from "@/lib/repositories/types";
 import type { GameRoundType } from "@/lib/types";
 
@@ -12,24 +11,8 @@ async function findGameId(supabase: SupabaseClient, entryPoint: GameRoundType): 
   return (data?.id as string | undefined) ?? undefined;
 }
 
-function resolveOutcome(gameType: GameRoundType, bet: number): { result: unknown; winAmount: number } {
-  if (gameType === "wheel") {
-    if (!Number.isFinite(bet) || bet < MIN_WHEEL_BET || bet > MAX_WHEEL_BET) {
-      throw new Error(`Bet must be between ${MIN_WHEEL_BET} and ${MAX_WHEEL_BET} credits`);
-    }
-    const result = spinWheel(bet);
-    return { result, winAmount: result.winAmount };
-  }
-
-  if (!Number.isFinite(bet) || bet < MIN_SCRATCH_COST || bet > MAX_SCRATCH_COST) {
-    throw new Error(`Cost must be between ${MIN_SCRATCH_COST} and ${MAX_SCRATCH_COST} credits`);
-  }
-  const result = playScratch(bet);
-  return { result, winAmount: result.winAmount };
-}
-
 export const supabaseGameRoundRepository: GameRoundRepository = {
-  async play({ gameType, guestId, accessToken, bet }) {
+  async play({ gameType, guestId, accessToken, bet, settings }) {
     const supabase = getSupabaseServerClient();
     // player and gameId are independent lookups.
     const [player, gameId] = await Promise.all([
@@ -41,7 +24,7 @@ export const supabaseGameRoundRepository: GameRoundRepository = {
 
     // Decide the outcome only after the balance check, so a rejected bet
     // never consumes an RNG draw.
-    const { result, winAmount } = resolveOutcome(gameType, bet);
+    const { result, winAmount } = resolveGameRoundOutcome(gameType, bet, settings);
     const newBalance = balance - bet + winAmount;
 
     // The balance debit, the round-history insert, the wager transaction,

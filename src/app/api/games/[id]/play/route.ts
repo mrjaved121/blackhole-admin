@@ -1,5 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
-import { getGameRoundRepository } from "@/lib/repositories";
+import { getGameRoundRepository, getScratchSettingsRepository, getWheelSettingsRepository } from "@/lib/repositories";
 import type { GameRoundType } from "@/lib/types";
 
 const VALID_GAME_TYPES: GameRoundType[] = ["wheel", "scratch"];
@@ -32,7 +32,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   try {
     const accessToken = extractBearerToken(request);
-    const outcome = await getGameRoundRepository().play({ gameType, guestId, accessToken, bet });
+    const settings = await (gameType === "wheel" ? getWheelSettingsRepository() : getScratchSettingsRepository()).get();
+    const outcome = await getGameRoundRepository().play({ gameType, guestId, accessToken, bet, settings });
     return corsJson(outcome);
   } catch (error) {
     return corsError(error);

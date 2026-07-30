@@ -29,8 +29,10 @@ export const supabaseSlotsRepository: SlotsRepository = {
     };
   },
 
-  async play({ guestId, accessToken, bet }) {
-    if (!Number.isFinite(bet) || bet <= 0) throw new Error("bet must be a positive number");
+  async play({ guestId, accessToken, bet, settings }) {
+    if (!Number.isFinite(bet) || bet < settings.minBet || bet > settings.maxBet) {
+      throw new Error(`Bet must be between ${settings.minBet} and ${settings.maxBet} credits`);
+    }
 
     const supabase = getSupabaseServerClient();
     // player and gameId are independent lookups.
@@ -40,7 +42,7 @@ export const supabaseSlotsRepository: SlotsRepository = {
     const betCharged = isFreeSpin ? 0 : bet;
     if (!isFreeSpin && bet > Number(player.slot_balance)) throw new Error("Insufficient balance");
 
-    const outcome = spinSlots({ bet, payoutMultiplier: isFreeSpin ? FREE_SPINS_MULTIPLIER : 1.0 });
+    const outcome = spinSlots({ bet, payoutMultiplier: isFreeSpin ? FREE_SPINS_MULTIPLIER : 1.0, rtp: settings.rtp });
 
     let jackpotPot = Number(player.slot_jackpot_pot);
     let jackpotPayout = 0;

@@ -1,5 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
-import { getSlotsRepository } from "@/lib/repositories";
+import { getSlotsRepository, getSlotsSettingsRepository } from "@/lib/repositories";
 
 export async function OPTIONS() {
   return corsPreflight();
@@ -22,7 +22,8 @@ export async function POST(request: Request) {
 
   try {
     const accessToken = extractBearerToken(request);
-    const result = await getSlotsRepository().play({ guestId, accessToken, bet });
+    const settings = await getSlotsSettingsRepository().get();
+    const result = await getSlotsRepository().play({ guestId, accessToken, bet, settings });
     return corsJson(result);
   } catch (error) {
     return corsError(error, 400);

@@ -36,8 +36,9 @@ export function corsPreflight(): NextResponse {
  */
 export function corsError(error: unknown, status = 400): NextResponse {
   if (error instanceof PlayerAuthError) {
-    // AUTH_REQUIRED (no/invalid session) vs PHONE_REQUIRED (signed in, no
-    // phone on file) — both come from resolvePlayer, see its doc comment.
+    // AUTH_REQUIRED (no/invalid session) is the only 401; PHONE_REQUIRED,
+    // ACCOUNT_SUSPENDED, and ACCOUNT_BANNED are all "signed in, but still
+    // not allowed to play" — see resolvePlayer's doc comment.
     const mappedStatus = error.code === "AUTH_REQUIRED" ? 401 : 403;
     return corsJson({ error: error.message, code: error.code }, { status: mappedStatus });
   }

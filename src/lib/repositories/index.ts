@@ -9,6 +9,9 @@ import { mockCrashSettingsRepository } from "@/lib/mock/mockCrashSettingsReposit
 import { mockCrossingRepository } from "@/lib/mock/mockCrossingRepository";
 import { mockCrossingSettingsRepository } from "@/lib/mock/mockCrossingSettingsRepository";
 import { mockSlotsRepository } from "@/lib/mock/mockSlotsRepository";
+import { mockSlotsSettingsRepository } from "@/lib/mock/mockSlotsSettingsRepository";
+import { mockWheelSettingsRepository } from "@/lib/mock/mockWheelSettingsRepository";
+import { mockScratchSettingsRepository } from "@/lib/mock/mockScratchSettingsRepository";
 import { mockAppContentRepository } from "@/lib/mock/mockAppContentRepository";
 import { mockGameRoundRepository } from "@/lib/mock/mockGameRoundRepository";
 import { mockPurchaseGuideRepository } from "@/lib/mock/mockPurchaseGuideRepository";
@@ -23,6 +26,9 @@ import { supabaseCrashSettingsRepository } from "@/lib/supabase/supabaseCrashSet
 import { supabaseCrossingRepository } from "@/lib/supabase/supabaseCrossingRepository";
 import { supabaseCrossingSettingsRepository } from "@/lib/supabase/supabaseCrossingSettingsRepository";
 import { supabaseSlotsRepository } from "@/lib/supabase/supabaseSlotsRepository";
+import { supabaseSlotsSettingsRepository } from "@/lib/supabase/supabaseSlotsSettingsRepository";
+import { supabaseWheelSettingsRepository } from "@/lib/supabase/supabaseWheelSettingsRepository";
+import { supabaseScratchSettingsRepository } from "@/lib/supabase/supabaseScratchSettingsRepository";
 import { supabaseAppContentRepository } from "@/lib/supabase/supabaseAppContentRepository";
 import { supabaseGameRoundRepository } from "@/lib/supabase/supabaseGameRoundRepository";
 import { supabasePurchaseGuideRepository } from "@/lib/supabase/supabasePurchaseGuideRepository";
@@ -39,8 +45,11 @@ import type {
   NewsRepository,
   PlayersRepository,
   PurchaseGuideRepository,
+  ScratchSettingsRepository,
   SlotsRepository,
+  SlotsSettingsRepository,
   TransactionsRepository,
+  WheelSettingsRepository,
 } from "@/lib/repositories/types";
 
 /**
@@ -106,4 +115,16 @@ export function getGameRoundRepository(): GameRoundRepository {
 
 export function getPurchaseGuideRepository(): PurchaseGuideRepository {
   return isSupabaseDataSource() ? supabasePurchaseGuideRepository : mockPurchaseGuideRepository;
+}
+
+export function getWheelSettingsRepository(): WheelSettingsRepository {
+  return isSupabaseDataSource() ? supabaseWheelSettingsRepository : mockWheelSettingsRepository;
+}
+
+export function getScratchSettingsRepository(): ScratchSettingsRepository {
+  return isSupabaseDataSource() ? supabaseScratchSettingsRepository : mockScratchSettingsRepository;
+}
+
+export function getSlotsSettingsRepository(): SlotsSettingsRepository {
+  return isSupabaseDataSource() ? supabaseSlotsSettingsRepository : mockSlotsSettingsRepository;
 }

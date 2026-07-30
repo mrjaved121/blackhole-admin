@@ -267,6 +267,46 @@ create table if not exists game_rounds (
 
 create index if not exists game_rounds_player_id_idx on game_rounds (player_id, created_at desc);
 
+-- Admin-adjustable, global parameters for Lucky Wheel, Scratch Card, and
+-- the Slot Machine — same "singleton row keyed 'default'" shape as
+-- crash_settings/crossing_settings, but simpler: these 3 games resolve
+-- instantly in one request (no in-flight round to snapshot rtp onto), so
+-- there's no per-round rtp column to keep a settings change from
+-- retroactively affecting an already-decided outcome the way crash_rounds/
+-- crossing_rounds need. See src/lib/games/{wheel,scratch,slots}.ts for how
+-- rtp is actually applied (weight-tuning, not a payout multiplier — see
+-- those files' doc comments) and their validate*SettingsPatch functions
+-- for the option sets/ranges these are checked against.
+create table if not exists wheel_settings (
+  id text primary key default 'default',
+  rtp numeric not null default 92,
+  min_bet numeric not null default 10,
+  max_bet numeric not null default 500,
+  updated_at timestamptz not null default now()
+);
+
+insert into wheel_settings (id) values ('default') on conflict (id) do nothing;
+
+create table if not exists scratch_settings (
+  id text primary key default 'default',
+  rtp numeric not null default 92,
+  min_bet numeric not null default 10,
+  max_bet numeric not null default 500,
+  updated_at timestamptz not null default now()
+);
+
+insert into scratch_settings (id) values ('default') on conflict (id) do nothing;
+
+create table if not exists slot_settings (
+  id text primary key default 'default',
+  rtp numeric not null default 92,
+  min_bet numeric not null default 10,
+  max_bet numeric not null default 1000,
+  updated_at timestamptz not null default now()
+);
+
+insert into slot_settings (id) values ('default') on conflict (id) do nothing;
+
 -- Admins authenticate via Supabase Auth (auth.users). This table supplies
 -- the display name + role the dashboard shows; supabaseAuthRepository looks
 -- up a row here after auth.signInWithPassword succeeds, and treats a missing
@@ -294,6 +334,9 @@ alter table spin_history enable row level security;
 alter table app_content enable row level security;
 alter table game_rounds enable row level security;
 alter table purchase_guides enable row level security;
+alter table wheel_settings enable row level security;
+alter table scratch_settings enable row level security;
+alter table slot_settings enable row level security;
 
 -- After creating an admin user (Supabase Dashboard -> Authentication -> Add
 -- user, or supabase.auth.admin.createUser), provision them as an admin:

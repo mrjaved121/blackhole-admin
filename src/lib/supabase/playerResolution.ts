@@ -10,6 +10,7 @@ import { STARTING_BALANCE } from "@/lib/crash/engine";
  */
 export interface PlayerRow {
   id: string;
+  status: "active" | "suspended" | "banned";
   credit_balance: number;
   slot_balance: number;
   slot_free_spins_remaining: number;
@@ -23,17 +24,18 @@ export interface PlayerRow {
 
 /**
  * Thrown by resolvePlayer() when a request can't be attributed to a
- * signed-in account with a phone number on file. See publicApiCors's
- * corsError, which maps `code` to the right HTTP status (401 / 403) for
- * every player-facing route — all of them funnel through resolvePlayer, so
- * this is the single enforcement point for "every user must sign up and
- * provide a phone number." The phone number itself is self-reported at
- * sign-up (see blackhole_app's login_screen.dart), not SMS-verified —
- * there's no SMS provider connected to this project.
+ * signed-in, active account with a phone number on file. See
+ * publicApiCors's corsError, which maps `code` to the right HTTP status
+ * (401 for AUTH_REQUIRED, 403 for everything else) for every player-facing
+ * route — all of them funnel through resolvePlayer, so this is the single
+ * enforcement point for "every user must sign up, provide a phone number,
+ * and not be suspended/banned by admin." The phone number itself is
+ * self-reported at sign-up (see blackhole_app's login_screen.dart), not
+ * SMS-verified — there's no SMS provider connected to this project.
  */
 export class PlayerAuthError extends Error {
   constructor(
-    public readonly code: "AUTH_REQUIRED" | "PHONE_REQUIRED",
+    public readonly code: "AUTH_REQUIRED" | "PHONE_REQUIRED" | "ACCOUNT_SUSPENDED" | "ACCOUNT_BANNED",
     message: string,
   ) {
     super(message);
@@ -137,6 +139,12 @@ export async function resolvePlayer(
     guestId,
     phone,
   });
+  if (player.status === "banned") {
+    throw new PlayerAuthError("ACCOUNT_BANNED", "This account has been banned");
+  }
+  if (player.status === "suspended") {
+    throw new PlayerAuthError("ACCOUNT_SUSPENDED", "This account has been suspended");
+  }
   if (!phone) {
     throw new PlayerAuthError("PHONE_REQUIRED", "Phone number required");
   }

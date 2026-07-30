@@ -30,14 +30,17 @@ import type {
   PlayerStatus,
   PurchaseGuideEntry,
   RetentionCohort,
+  ScratchSettings,
   SlotSpinEntry,
   SlotSpinPublic,
   SlotState,
   SlotStats,
+  SlotsSettings,
   Transaction,
   TransactionStatus,
   TransactionType,
   TimeseriesPoint,
+  WheelSettings,
 } from "@/lib/types";
 
 export interface PlayersListParams {
@@ -220,6 +223,24 @@ export interface CrashSettingsRepository {
   update(patch: Partial<Pick<CrashSettings, "rtp" | "instantCrashRate" | "minBet" | "maxBet">>): Promise<CrashSettings>;
 }
 
+/** Admin-adjustable Lucky Wheel parameters — see src/lib/games/wheel.ts for validation rules/RTP tuning. */
+export interface WheelSettingsRepository {
+  get(): Promise<WheelSettings>;
+  update(patch: Partial<Pick<WheelSettings, "rtp" | "minBet" | "maxBet">>): Promise<WheelSettings>;
+}
+
+/** Admin-adjustable Scratch Card parameters — see src/lib/games/scratch.ts for validation rules/RTP tuning. */
+export interface ScratchSettingsRepository {
+  get(): Promise<ScratchSettings>;
+  update(patch: Partial<Pick<ScratchSettings, "rtp" | "minBet" | "maxBet">>): Promise<ScratchSettings>;
+}
+
+/** Admin-adjustable Slot Machine parameters — see src/lib/games/slots.ts for validation rules/RTP tuning. */
+export interface SlotsSettingsRepository {
+  get(): Promise<SlotsSettings>;
+  update(patch: Partial<Pick<SlotsSettings, "rtp" | "minBet" | "maxBet">>): Promise<SlotsSettings>;
+}
+
 /**
  * Server-side implementation of Multiplier Crossing. The mobile app never
  * decides whether a lane busts or what a round pays out — it only calls
@@ -333,9 +354,15 @@ export interface SlotsRepository {
    * the outcome via src/lib/games/slots.ts, applies payout/jackpot/
    * free-spin/loss-streak bookkeeping, and logs the result. Throws a
    * plain, client-safe Error if the bet exceeds the balance and no free
-   * spin is available.
+   * spin is available. `settings` is fetched by the caller (see
+   * GameRoundRepository.play's doc comment for why).
    */
-  play(params: { guestId: string; accessToken?: string; bet: number }): Promise<{ spin: SlotSpinPublic } & SlotState>;
+  play(params: {
+    guestId: string;
+    accessToken?: string;
+    bet: number;
+    settings: { rtp: number; minBet: number; maxBet: number };
+  }): Promise<{ spin: SlotSpinPublic } & SlotState>;
 
   /**
    * Credits `amount` to slot_balance outside the spin flow — mission
@@ -375,6 +402,8 @@ export interface GameRoundRepository {
     guestId: string;
     accessToken?: string;
     bet: number;
+    /** Fetched by the caller (see src/lib/games/resolveGameRoundOutcome.ts's doc comment for why). */
+    settings: { rtp: number; minBet: number; maxBet: number };
   }): Promise<{ result: unknown; winAmount: number; newBalance: number; transactionId: string }>;
 
   getStats(playerId: string, gameType: GameRoundType): Promise<GameRoundStats>;

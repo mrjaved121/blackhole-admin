@@ -384,6 +384,28 @@ export interface CrashSettings {
   updatedAt: string;
 }
 
+/** Shared shape for Lucky Wheel and Scratch Card's admin-adjustable settings — see src/lib/games/{wheel,scratch}.ts's RTP tuning doc comments. */
+export interface WheelSettings {
+  rtp: number;
+  minBet: number;
+  maxBet: number;
+  updatedAt: string;
+}
+
+export interface ScratchSettings {
+  rtp: number;
+  minBet: number;
+  maxBet: number;
+  updatedAt: string;
+}
+
+export interface SlotsSettings {
+  rtp: number;
+  minBet: number;
+  maxBet: number;
+  updatedAt: string;
+}
+
 /**
  * One still-flying round, as shown in the admin "live round monitor" —
  * note there's no single platform-wide "current round": Multiplier Climb

@@ -139,6 +139,36 @@ export default function GamesPage() {
                               <Activity className="size-4" />
                             </Link>
                           )}
+                          {game.appEntryPoint === "wheel" && (
+                            <Link
+                              href="/dashboard/games/wheel"
+                              aria-label="Controls for Lucky Wheel"
+                              title="Controls"
+                              className="inline-flex size-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-page hover:text-ink"
+                            >
+                              <Activity className="size-4" />
+                            </Link>
+                          )}
+                          {game.appEntryPoint === "scratch" && (
+                            <Link
+                              href="/dashboard/games/scratch"
+                              aria-label="Controls for Scratch Card"
+                              title="Controls"
+                              className="inline-flex size-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-page hover:text-ink"
+                            >
+                              <Activity className="size-4" />
+                            </Link>
+                          )}
+                          {game.appEntryPoint === "slots" && (
+                            <Link
+                              href="/dashboard/games/slots"
+                              aria-label="Controls for Slot Machine"
+                              title="Controls"
+                              className="inline-flex size-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-page hover:text-ink"
+                            >
+                              <Activity className="size-4" />
+                            </Link>
+                          )}
                           <button
                             onClick={() => {
                               setEditingGame(game);
