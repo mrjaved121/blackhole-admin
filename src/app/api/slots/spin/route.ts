@@ -1,4 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
+import { assertNotInMaintenance } from "@/lib/maintenanceMode";
 import { getSlotsRepository, getSlotsSettingsRepository } from "@/lib/repositories";
 
 export async function OPTIONS() {
@@ -12,6 +13,12 @@ export async function OPTIONS() {
  * whatever this returns — same contract as the crash/crossing endpoints.
  */
 export async function POST(request: Request) {
+  try {
+    await assertNotInMaintenance();
+  } catch (error) {
+    return corsError(error);
+  }
+
   const body = await request.json().catch(() => null);
 
   const guestId = typeof body?.guestId === "string" ? body.guestId : "";

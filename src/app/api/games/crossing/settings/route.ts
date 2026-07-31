@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/requireAdmin";
+import { logAdminAction } from "@/lib/auditLog";
 import { getCrossingSettingsRepository, getGamesRepository } from "@/lib/repositories";
 
 export async function GET() {
@@ -36,6 +37,8 @@ export async function PUT(request: Request) {
 
   try {
     const settings = await getCrossingSettingsRepository().update(patch);
+
+    void logAdminAction(auth, "game_settings.updated", "crossing_settings", "default", { patch });
 
     // Best-effort: keep the Games catalog's displayed RTP for Multiplier
     // Crossing in sync — same non-fatal pattern as the crash settings route.

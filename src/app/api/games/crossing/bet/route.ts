@@ -1,4 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
+import { assertNotInMaintenance } from "@/lib/maintenanceMode";
 import { getCrossingRepository } from "@/lib/repositories";
 import type { CrossingDifficulty } from "@/lib/types";
 
@@ -9,6 +10,12 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: Request) {
+  try {
+    await assertNotInMaintenance();
+  } catch (error) {
+    return corsError(error);
+  }
+
   let body: { guestId?: unknown; betAmount?: unknown; difficulty?: unknown; clientSeed?: unknown };
   try {
     body = await request.json();

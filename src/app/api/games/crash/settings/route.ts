@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/requireAdmin";
+import { logAdminAction } from "@/lib/auditLog";
 import { getCrashSettingsRepository, getGamesRepository } from "@/lib/repositories";
 
 export async function GET() {
@@ -23,6 +24,8 @@ export async function PUT(request: Request) {
 
   try {
     const settings = await getCrashSettingsRepository().update(patch);
+
+    void logAdminAction(auth, "game_settings.updated", "crash_settings", "default", { patch });
 
     // Best-effort: keep the Games catalog's displayed RTP for Multiplier
     // Climb in sync so the two admin views never disagree. Not fatal if

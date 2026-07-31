@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/requireAdmin";
+import { logAdminAction } from "@/lib/auditLog";
 import { getGamesRepository, getScratchSettingsRepository } from "@/lib/repositories";
 
 export async function GET() {
@@ -22,6 +23,8 @@ export async function PUT(request: Request) {
 
   try {
     const settings = await getScratchSettingsRepository().update(patch);
+
+    void logAdminAction(auth, "game_settings.updated", "scratch_settings", "default", { patch });
 
     // Best-effort: keep the Games catalog's displayed RTP in sync — same
     // pattern as crash/crossing's settings routes. Never fatal.

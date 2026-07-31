@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { MaintenanceModeError } from "@/lib/maintenanceMode";
 import { PlayerAuthError } from "@/lib/supabase/playerResolution";
 
 /**
@@ -41,6 +42,9 @@ export function corsError(error: unknown, status = 400): NextResponse {
     // not allowed to play" — see resolvePlayer's doc comment.
     const mappedStatus = error.code === "AUTH_REQUIRED" ? 401 : 403;
     return corsJson({ error: error.message, code: error.code }, { status: mappedStatus });
+  }
+  if (error instanceof MaintenanceModeError) {
+    return corsJson({ error: error.message, code: error.code }, { status: 503 });
   }
   const message = error instanceof Error ? error.message : "Unexpected error";
   return corsJson({ error: message }, { status });

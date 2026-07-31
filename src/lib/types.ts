@@ -299,6 +299,130 @@ export interface Paginated<T> {
   total: number;
 }
 
+/** One entry in the append-only admin action log — see supabase/schema.sql's admin_audit_log doc comment. */
+export interface AuditLogEntry {
+  id: string;
+  adminId: string | null;
+  adminName: string;
+  adminEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  detail: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+/** Platform-wide kill switch — see supabase/schema.sql's platform_settings doc comment. */
+export interface PlatformSettings {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  updatedAt: string;
+}
+
+/** One provisioned admin dashboard account — a Supabase Auth user with a matching admin_profiles row. */
+export interface AdminAccountEntry {
+  userId: string;
+  email: string;
+  name: string;
+  role: AdminRole;
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------
+// Rewards catalog (missions, achievements, daily bonus) — see
+// supabase/schema.sql's mission_definitions doc comment for the "why":
+// this used to be 100% client-hardcoded with the server trusting whatever
+// the app claimed. Now the server owns the catalog and independently
+// verifies progress from its own round-history tables (src/lib/rewards).
+// ---------------------------------------------------------------------
+
+/**
+ * What a mission/achievement's `target` is measured against — computed
+ * server-side from round-history tables, never trusted from the client.
+ * See src/lib/rewards/progress.ts for exactly how each one is computed.
+ */
+export type RewardMetric =
+  | "slots_spins"
+  | "slots_wins"
+  | "slots_lifetime_winnings"
+  | "slots_jackpots"
+  | "slots_best_single_win"
+  | "any_game_rounds"
+  | "any_game_wins"
+  | "any_game_big_wins"
+  | "games_explored";
+
+export type MissionPeriod = "daily" | "weekly";
+
+export interface MissionDefinition {
+  id: string;
+  title: string;
+  metric: RewardMetric;
+  target: number;
+  rewardCoins: number;
+  period: MissionPeriod;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NewMissionInput = {
+  id: string;
+  title: string;
+  metric: RewardMetric;
+  target: number;
+  rewardCoins: number;
+  period: MissionPeriod;
+};
+
+export interface AchievementDefinition {
+  id: string;
+  title: string;
+  description: string;
+  metric: RewardMetric;
+  target: number;
+  /** 0 = cosmetic badge only, matching the original client-only behavior. */
+  rewardCoins: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NewAchievementInput = {
+  id: string;
+  title: string;
+  description: string;
+  metric: RewardMetric;
+  target: number;
+  rewardCoins: number;
+};
+
+export interface DailyBonusSettings {
+  requiredRounds: number;
+  rewardCoins: number;
+  active: boolean;
+  updatedAt: string;
+}
+
+/** One catalog entry's live status for a specific player — the server-verified answer to "can this player claim this right now?" */
+export interface RewardProgressEntry {
+  id: string;
+  progress: number;
+  target: number;
+  rewardCoins: number;
+  /** Already claimed for the current period (missions/daily bonus) or ever (achievements). */
+  claimed: boolean;
+  eligible: boolean;
+}
+
+export interface RewardsProgress {
+  missions: RewardProgressEntry[];
+  achievements: RewardProgressEntry[];
+  dailyBonus: RewardProgressEntry;
+}
+
+export type RewardClaimType = "mission" | "achievement" | "daily_bonus";
+
 // ---------------------------------------------------------------------
 // Multiplier Climb (crash game) — the game logic and round state live
 // server-side here; the mobile app is just an API client (see

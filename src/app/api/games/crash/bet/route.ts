@@ -1,4 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
+import { assertNotInMaintenance } from "@/lib/maintenanceMode";
 import { getCrashRepository } from "@/lib/repositories";
 
 export async function OPTIONS() {
@@ -6,6 +7,12 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: Request) {
+  try {
+    await assertNotInMaintenance();
+  } catch (error) {
+    return corsError(error);
+  }
+
   let body: { guestId?: unknown; betAmount?: unknown };
   try {
     body = await request.json();

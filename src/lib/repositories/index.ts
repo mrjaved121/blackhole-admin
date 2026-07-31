@@ -15,6 +15,10 @@ import { mockScratchSettingsRepository } from "@/lib/mock/mockScratchSettingsRep
 import { mockAppContentRepository } from "@/lib/mock/mockAppContentRepository";
 import { mockGameRoundRepository } from "@/lib/mock/mockGameRoundRepository";
 import { mockPurchaseGuideRepository } from "@/lib/mock/mockPurchaseGuideRepository";
+import { mockAuditLogRepository } from "@/lib/mock/mockAuditLogRepository";
+import { mockPlatformSettingsRepository } from "@/lib/mock/mockPlatformSettingsRepository";
+import { mockAdminManagementRepository } from "@/lib/mock/mockAdminManagementRepository";
+import { mockRewardsRepository } from "@/lib/mock/mockRewardsRepository";
 import { supabasePlayersRepository } from "@/lib/supabase/supabasePlayersRepository";
 import { supabaseTransactionsRepository } from "@/lib/supabase/supabaseTransactionsRepository";
 import { supabaseGamesRepository } from "@/lib/supabase/supabaseGamesRepository";
@@ -32,9 +36,15 @@ import { supabaseScratchSettingsRepository } from "@/lib/supabase/supabaseScratc
 import { supabaseAppContentRepository } from "@/lib/supabase/supabaseAppContentRepository";
 import { supabaseGameRoundRepository } from "@/lib/supabase/supabaseGameRoundRepository";
 import { supabasePurchaseGuideRepository } from "@/lib/supabase/supabasePurchaseGuideRepository";
+import { supabaseAuditLogRepository } from "@/lib/supabase/supabaseAuditLogRepository";
+import { supabasePlatformSettingsRepository } from "@/lib/supabase/supabasePlatformSettingsRepository";
+import { supabaseAdminManagementRepository } from "@/lib/supabase/supabaseAdminManagementRepository";
+import { supabaseRewardsRepository } from "@/lib/supabase/supabaseRewardsRepository";
 import type {
+  AdminManagementRepository,
   AnalyticsRepository,
   AppContentRepository,
+  AuditLogRepository,
   AuthRepository,
   CrashRepository,
   CrashSettingsRepository,
@@ -43,8 +53,10 @@ import type {
   GameRoundRepository,
   GamesRepository,
   NewsRepository,
+  PlatformSettingsRepository,
   PlayersRepository,
   PurchaseGuideRepository,
+  RewardsRepository,
   ScratchSettingsRepository,
   SlotsRepository,
   SlotsSettingsRepository,
@@ -127,4 +139,20 @@ export function getScratchSettingsRepository(): ScratchSettingsRepository {
 
 export function getSlotsSettingsRepository(): SlotsSettingsRepository {
   return isSupabaseDataSource() ? supabaseSlotsSettingsRepository : mockSlotsSettingsRepository;
+}
+
+export function getAuditLogRepository(): AuditLogRepository {
+  return isSupabaseDataSource() ? supabaseAuditLogRepository : mockAuditLogRepository;
+}
+
+export function getPlatformSettingsRepository(): PlatformSettingsRepository {
+  return isSupabaseDataSource() ? supabasePlatformSettingsRepository : mockPlatformSettingsRepository;
+}
+
+export function getAdminManagementRepository(): AdminManagementRepository {
+  return isSupabaseDataSource() ? supabaseAdminManagementRepository : mockAdminManagementRepository;
+}
+
+export function getRewardsRepository(): RewardsRepository {
+  return isSupabaseDataSource() ? supabaseRewardsRepository : mockRewardsRepository;
 }

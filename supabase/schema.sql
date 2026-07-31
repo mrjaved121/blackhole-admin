@@ -317,6 +317,154 @@ create table if not exists admin_profiles (
   role text not null default 'admin' check (role in ('superadmin', 'admin', 'analyst'))
 );
 
+-- Append-only record of admin actions — who changed what, when, on which
+-- record. `admin_id`/`admin_name`/`admin_email` are denormalized (captured
+-- at write time) rather than joined from admin_profiles/auth.users, so a
+-- log entry stays fully readable even after the acting admin's account is
+-- renamed or removed. `detail` is a freeform bag (e.g. `{patch: {...}}` for
+-- a settings change, `{from, to}` for a status change) — shape depends on
+-- `action`, there's no fixed schema per action the way a typed table would
+-- need. See src/lib/auditLog.ts for the write-side helper every mutating
+-- route calls through.
+create table if not exists admin_audit_log (
+  id uuid primary key default gen_random_uuid(),
+  admin_id uuid references auth.users(id) on delete set null,
+  admin_name text not null,
+  admin_email text not null,
+  action text not null,
+  target_type text not null,
+  target_id text,
+  detail jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists admin_audit_log_created_at_idx on admin_audit_log (created_at desc);
+
+-- Platform-wide kill switch — distinct from crash_settings/crossing_
+-- settings' per-game emergency-stop (which voids only currently in-flight
+-- rounds for that one game): when `maintenance_mode` is true, every
+-- player-facing play/bet endpoint across all 5 games rejects new activity
+-- with a friendly maintenance message before touching any game logic. See
+-- src/lib/maintenanceMode.ts.
+create table if not exists platform_settings (
+  id text primary key default 'default',
+  maintenance_mode boolean not null default false,
+  maintenance_message text not null default 'The platform is temporarily down for maintenance. Please check back soon.',
+  updated_at timestamptz not null default now()
+);
+
+insert into platform_settings (id) values ('default') on conflict (id) do nothing;
+
+-- Server-side rewards catalog — missions/achievements/daily bonus were
+-- previously 100% client-side hardcoded Dart consts, with the mobile app
+-- self-reporting "I completed this, pay me N coins" to /api/slots/bonus
+-- and the server trusting it blindly (no catalog, no progress check). This
+-- replaces that: the server now owns the catalog and independently
+-- verifies progress against its own round-history tables (crash_rounds/
+-- crossing_rounds/spin_history/game_rounds) before paying out — see
+-- src/lib/rewards/progress.ts.
+--
+-- `metric` values (checked against src/lib/rewards/types.ts's RewardMetric
+-- union, not a DB constraint, since Postgres check-in-list and the TS
+-- union would just be two places to keep in sync — the API routes
+-- validate instead):
+--   slots_spins, slots_wins, slots_lifetime_winnings, slots_jackpots,
+--   slots_best_single_win, any_game_rounds, any_game_wins,
+--   any_game_big_wins, games_explored
+create table if not exists mission_definitions (
+  id text primary key,
+  title text not null,
+  metric text not null,
+  target integer not null check (target > 0),
+  reward_coins integer not null check (reward_coins > 0),
+  period text not null check (period in ('daily', 'weekly')),
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Seeded with the exact 9 missions that were previously hardcoded in
+-- lib/features/missions/domain/entities/mission_definition.dart, so
+-- existing players see the same catalog after the switch to server-owned
+-- definitions — admins can edit/add/deactivate from here on.
+insert into mission_definitions (id, title, metric, target, reward_coins, period) values
+  ('daily_spin_10', 'Spin 10 Times', 'slots_spins', 10, 50, 'daily'),
+  ('daily_win_500', 'Win 500 Coins', 'slots_lifetime_winnings', 500, 100, 'daily'),
+  ('daily_win_3', 'Win 3 Spins', 'slots_wins', 3, 75, 'daily'),
+  ('weekly_spin_100', 'Play 100 Spins', 'slots_spins', 100, 300, 'weekly'),
+  ('weekly_jackpot_1', 'Win the Jackpot Once', 'slots_jackpots', 1, 500, 'weekly'),
+  ('daily_any_rounds_15', 'Play 15 Rounds (Any Game)', 'any_game_rounds', 15, 60, 'daily'),
+  ('daily_any_wins_5', 'Win 5 Rounds (Any Game)', 'any_game_wins', 5, 80, 'daily'),
+  ('weekly_any_rounds_150', 'Play 150 Rounds (Any Game)', 'any_game_rounds', 150, 350, 'weekly'),
+  ('weekly_any_bigwin_1', 'Land a 5x+ Win (Any Game)', 'any_game_big_wins', 1, 400, 'weekly')
+on conflict (id) do nothing;
+
+-- Achievements are lifetime (no period column — a target is checked
+-- against all-time history, never reset) and, unlike the original
+-- client-only version, CAN pay out: reward_coins defaults to 0 (cosmetic
+-- badge only, preserving today's behavior) but an admin can set one.
+create table if not exists achievement_definitions (
+  id text primary key,
+  title text not null,
+  description text not null,
+  metric text not null,
+  target integer not null check (target > 0),
+  reward_coins integer not null default 0 check (reward_coins >= 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Seeded with the exact 9 achievements previously hardcoded in
+-- lib/features/achievements/domain/entities/achievement_definition.dart.
+-- One deliberate fix vs. the original: "Big Spender" was keyed off
+-- `bestWinToday`, a client-local stat that resets daily — meaning the
+-- original achievement could unlock and then silently *relock* the next
+-- day, contradicting "achievement" as a permanent unlock. slots_best_
+-- single_win here is lifetime (no period), fixing that.
+insert into achievement_definitions (id, title, description, metric, target) values
+  ('first_win', 'First Win', 'Win your first spin', 'slots_wins', 1),
+  ('century_club', '100 Spins', 'Play 100 total spins', 'slots_spins', 100),
+  ('jackpot_winner', 'Jackpot Winner', 'Hit the jackpot once', 'slots_jackpots', 1),
+  ('lucky_streak', 'Lucky Player', 'Win 10 spins total', 'slots_wins', 10),
+  ('high_roller', 'High Roller', 'Earn 1,000 lifetime coins', 'slots_lifetime_winnings', 1000),
+  ('big_spender', 'Big Win', 'Win 500+ coins in a single spin', 'slots_best_single_win', 500),
+  ('explorer', 'Explorer', 'Play at least one round of every game', 'games_explored', 5),
+  ('century_club_any_game', 'Century Club (Any Game)', 'Play 100 rounds across any games combined', 'any_game_rounds', 100),
+  ('big_winner_any_game', 'Big Winner', 'Land a win worth 5x your stake in any game', 'any_game_big_wins', 1)
+on conflict (id) do nothing;
+
+create table if not exists daily_bonus_settings (
+  id text primary key default 'default',
+  required_rounds integer not null default 10,
+  reward_coins integer not null default 100,
+  active boolean not null default true,
+  updated_at timestamptz not null default now()
+);
+
+insert into daily_bonus_settings (id) values ('default') on conflict (id) do nothing;
+
+-- Idempotent claim ledger — the uniqueness constraint is what makes a
+-- claim safe to attempt twice (e.g. a retried request after a dropped
+-- response): the second attempt just fails the unique check instead of
+-- double-paying. `period_start` is the calendar period's start (UTC
+-- midnight for daily, UTC Monday midnight for weekly) for missions/daily
+-- bonus; achievements use a fixed epoch sentinel ('epoch'::timestamptz)
+-- since they never repeat, so a given (player, achievement) pair can only
+-- ever have one row regardless of when it's claimed.
+create table if not exists reward_claims (
+  id uuid primary key default gen_random_uuid(),
+  player_id uuid not null references players(id) on delete cascade,
+  catalog_type text not null check (catalog_type in ('mission', 'achievement', 'daily_bonus')),
+  catalog_id text not null,
+  period_start timestamptz not null,
+  reward_coins integer not null,
+  created_at timestamptz not null default now(),
+  unique (player_id, catalog_type, catalog_id, period_start)
+);
+
+create index if not exists reward_claims_player_id_idx on reward_claims (player_id);
+
 -- The app talks to Supabase with the service-role key (server-only route
 -- handlers, never shipped to the browser), which bypasses RLS by design.
 -- Enable RLS with no public policies so these tables stay inaccessible to
@@ -337,6 +485,12 @@ alter table purchase_guides enable row level security;
 alter table wheel_settings enable row level security;
 alter table scratch_settings enable row level security;
 alter table slot_settings enable row level security;
+alter table admin_audit_log enable row level security;
+alter table platform_settings enable row level security;
+alter table mission_definitions enable row level security;
+alter table achievement_definitions enable row level security;
+alter table daily_bonus_settings enable row level security;
+alter table reward_claims enable row level security;
 
 -- After creating an admin user (Supabase Dashboard -> Authentication -> Add
 -- user, or supabase.auth.admin.createUser), provision them as an admin:

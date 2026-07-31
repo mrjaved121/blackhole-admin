@@ -1,4 +1,5 @@
 import { corsError, corsJson, corsPreflight, extractBearerToken } from "@/lib/http/publicApiCors";
+import { assertNotInMaintenance } from "@/lib/maintenanceMode";
 import { getGameRoundRepository, getScratchSettingsRepository, getWheelSettingsRepository } from "@/lib/repositories";
 import type { GameRoundType } from "@/lib/types";
 
@@ -18,6 +19,12 @@ export async function OPTIONS() {
  * scratch.ts; this route is just validation + the repository call.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    await assertNotInMaintenance();
+  } catch (error) {
+    return corsError(error);
+  }
+
   const { id } = await params;
   if (!VALID_GAME_TYPES.includes(id as GameRoundType)) {
     return corsError(new Error(`Unknown game type "${id}"`), 404);

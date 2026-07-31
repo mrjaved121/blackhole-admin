@@ -17,3 +17,17 @@ export async function requireAdmin(): Promise<AdminUser | NextResponse> {
   }
   return user;
 }
+
+/**
+ * Same as requireAdmin, but also rejects non-superadmins with a 403 —
+ * for routes that grant/revoke dashboard access itself (the /api/admins
+ * routes), where "any signed-in admin" is too permissive.
+ */
+export async function requireSuperadmin(): Promise<AdminUser | NextResponse> {
+  const auth = await requireAdmin();
+  if (auth instanceof NextResponse) return auth;
+  if (auth.role !== "superadmin") {
+    return NextResponse.json({ error: "Only superadmins can manage admin accounts." }, { status: 403 });
+  }
+  return auth;
+}

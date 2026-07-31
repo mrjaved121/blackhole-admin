@@ -1,8 +1,18 @@
 import type {
+  AchievementDefinition,
   ActivityEvent,
+  AdminAccountEntry,
+  AdminRole,
   AdminUser,
   AppContent,
   AppContentInput,
+  AuditLogEntry,
+  DailyBonusSettings,
+  MissionDefinition,
+  NewAchievementInput,
+  NewMissionInput,
+  RewardClaimType,
+  RewardsProgress,
   CrashBetFeedEntry,
   CrashHistoryEntry,
   CrashLeaderboard,
@@ -27,6 +37,7 @@ import type {
   NewPurchaseGuideInput,
   NewsItem,
   Paginated,
+  PlatformSettings,
   Player,
   PlayerStatus,
   PurchaseGuideEntry,
@@ -416,4 +427,100 @@ export interface GameRoundRepository {
     gameType: GameRoundType,
     params: { page: number; pageSize: number },
   ): Promise<Paginated<GameRoundEntry>>;
+}
+
+export interface AuditLogListParams {
+  targetType?: string;
+  action?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface AuditLogRepository {
+  list(params: AuditLogListParams): Promise<Paginated<AuditLogEntry>>;
+
+  /**
+   * Fire-and-forget from the caller's perspective — src/lib/auditLog.ts
+   * wraps this in a try/catch so a logging failure never blocks the
+   * mutation it's recording. Takes the acting AdminUser directly (rather
+   * than just an id) since admin_name/admin_email are denormalized at
+   * write time — see admin_audit_log's schema doc comment for why.
+   */
+  record(entry: {
+    admin: AdminUser;
+    action: string;
+    targetType: string;
+    targetId?: string;
+    detail?: Record<string, unknown>;
+  }): Promise<void>;
+}
+
+/** Admin-adjustable platform-wide kill switch — see supabase/schema.sql's platform_settings doc comment. */
+export interface PlatformSettingsRepository {
+  get(): Promise<PlatformSettings>;
+  update(patch: Partial<Pick<PlatformSettings, "maintenanceMode" | "maintenanceMessage">>): Promise<PlatformSettings>;
+}
+
+/**
+ * Superadmin-only account management for the dashboard itself — see the
+ * /api/admins routes, which are the only callers and enforce the
+ * superadmin check (this repository doesn't re-check role, same
+ * "authorization lives at the route, not the repository" convention as
+ * every other repository here).
+ */
+export interface AdminManagementRepository {
+  list(): Promise<AdminAccountEntry[]>;
+
+  /** Creates both the Supabase Auth user and its admin_profiles row — email_confirm is set so no confirmation email is needed, matching the "Add player" admin flow. */
+  invite(input: { email: string; name: string; role: AdminRole; password: string }): Promise<AdminAccountEntry>;
+
+  updateRole(userId: string, role: AdminRole): Promise<AdminAccountEntry>;
+
+  /** Deletes the admin_profiles row only (revokes dashboard access) — the underlying Supabase Auth account is left intact, so this is reversible via a fresh `invite` at the same email if undone by mistake. */
+  remove(userId: string): Promise<void>;
+}
+
+/**
+ * Missions/achievements/daily-bonus: admin-owned catalog + server-verified
+ * per-player progress/claiming. See src/lib/rewards/progress.ts for how
+ * progress is computed (from round-history tables, never trusted from the
+ * client) and supabase/schema.sql's mission_definitions doc comment for
+ * why this replaced the original fully-client-driven design.
+ */
+export interface RewardsRepository {
+  listMissions(): Promise<MissionDefinition[]>;
+  createMission(input: NewMissionInput): Promise<MissionDefinition>;
+  updateMission(id: string, patch: Partial<Omit<NewMissionInput, "id">> & { active?: boolean }): Promise<MissionDefinition>;
+  deleteMission(id: string): Promise<void>;
+
+  listAchievements(): Promise<AchievementDefinition[]>;
+  createAchievement(input: NewAchievementInput): Promise<AchievementDefinition>;
+  updateAchievement(
+    id: string,
+    patch: Partial<Omit<NewAchievementInput, "id">> & { active?: boolean },
+  ): Promise<AchievementDefinition>;
+  deleteAchievement(id: string): Promise<void>;
+
+  getDailyBonusSettings(): Promise<DailyBonusSettings>;
+  updateDailyBonusSettings(
+    patch: Partial<Pick<DailyBonusSettings, "requiredRounds" | "rewardCoins" | "active">>,
+  ): Promise<DailyBonusSettings>;
+
+  /** Every active mission/achievement/the daily bonus, with this player's server-computed progress against each. */
+  getProgress(params: { guestId: string; accessToken?: string }): Promise<RewardsProgress>;
+
+  /**
+   * Verifies eligibility server-side (recomputes progress, checks not
+   * already claimed for the current period) and, if eligible, credits
+   * slot_balance and records the claim. Throws a plain, client-safe Error
+   * otherwise — "not eligible yet" and "already claimed" are both
+   * legitimate outcomes here, not exceptional server failures, but still
+   * surfaced as errors since there's nothing useful to return instead.
+   */
+  claim(params: {
+    guestId: string;
+    accessToken?: string;
+    catalogType: RewardClaimType;
+    catalogId: string;
+  }): Promise<{ rewardCoins: number; newSlotBalance: number }>;
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/requireAdmin";
+import { logAdminAction } from "@/lib/auditLog";
 import { getPlayersRepository } from "@/lib/repositories";
 
 export async function POST(
@@ -20,6 +21,14 @@ export async function POST(
 
   try {
     const player = await getPlayersRepository().adjustBalance(id, { amount, note });
+
+    void logAdminAction(auth, "player.balance_adjusted", "player", id, {
+      amount,
+      note: note ?? null,
+      newBalance: player.creditBalance,
+      playerEmail: player.email,
+    });
+
     return NextResponse.json({ player });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to adjust balance.";
