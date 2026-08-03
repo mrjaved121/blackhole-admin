@@ -135,28 +135,6 @@ async function recordLiveBetResolved(
 }
 
 /**
- * A still-flying round (its hidden crash time hasn't passed yet) this
- * player already has, if any — lets a second bet ride the same flight as
- * an earlier one instead of always starting a fresh crash point. Not
- * gated on `status`: a round the player already collected is still a
- * valid flight to join, since the underlying rocket keeps climbing for
- * anyone else riding it until the crash point actually passes.
- */
-async function findJoinableRound(supabase: SupabaseClient, playerId: string): Promise<CrashRoundRow | undefined> {
-  const { data } = await supabase
-    .from("crash_rounds")
-    .select("*")
-    .eq("player_id", playerId)
-    .order("started_at", { ascending: false })
-    .limit(5);
-  const candidates = (data ?? []) as CrashRoundRow[];
-  return candidates.find((r) => {
-    const elapsedSeconds = (Date.now() - new Date(r.started_at).getTime()) / 1000;
-    return elapsedSeconds < secondsUntilCrash(Number(r.crash_point));
-  });
-}
-
-/**
  * Flips a still-pending round to "crashed" once its hidden crash time has
  * passed. Guarded by `.eq("status", "pending")` on the update so two
  * concurrent requests (e.g. a `collect` racing a `getState` reconciliation
@@ -215,37 +193,30 @@ export const supabaseCrashRepository: CrashRepository = {
     if (balance < betAmount) throw new Error("Insufficient balance");
 
     // The round id feeds the crash-point HMAC, so it's minted here rather
-    // than left to Postgres's default so we can compute crashPoint before
-    // the insert — except when joining an existing flight, where the
-    // crash point/seed/rtp/instantCrashRate must be copied verbatim (NOT
-    // re-derived from this new id, or re-read from settings which may have
-    // changed since) so both bets share the exact same rocket.
+    // than left to Postgres's default so we can compute a candidate
+    // crashPoint before the insert. Whether this candidate actually gets
+    // used, or this bet instead joins an existing still-flying round
+    // (copying its crash point/seed/rtp/instantCrashRate verbatim so both
+    // bets share the exact same rocket), is decided atomically inside
+    // crash_reserve_round — under a per-player advisory lock, so two
+    // concurrent placeBet calls for the same player can't both miss each
+    // other and land on two different flights. See that function's own
+    // comment in supabase/schema.sql for why this moved out of JS.
     const roundId = randomUUID();
-    const joinable = await findJoinableRound(supabase, player.id);
-    const serverSeed = joinable ? joinable.server_seed : generateServerSeed();
-    const rtp = joinable ? Number(joinable.rtp) : settings.rtp;
-    const instantCrashRate = joinable ? Number(joinable.instant_crash_rate) : settings.instantCrashRate;
-    const crashPoint = joinable
-      ? Number(joinable.crash_point)
-      : computeCrashPoint(serverSeed, roundId, rtp, instantCrashRate);
+    const serverSeed = generateServerSeed();
+    const crashPoint = computeCrashPoint(serverSeed, roundId, settings.rtp, settings.instantCrashRate);
 
-    const { data: round, error: roundError } = await supabase
-      .from("crash_rounds")
-      .insert({
-        id: roundId,
-        player_id: player.id,
-        bet_amount: betAmount,
-        growth_rate: GROWTH_RATE,
-        crash_point: crashPoint,
-        rtp,
-        instant_crash_rate: instantCrashRate,
-        server_seed: serverSeed,
-        server_seed_hash: joinable ? joinable.server_seed_hash : hashServerSeed(serverSeed),
-        started_at: joinable ? joinable.started_at : new Date().toISOString(),
-        status: "pending",
-      })
-      .select("*")
-      .single();
+    const { data: round, error: roundError } = await supabase.rpc("crash_reserve_round", {
+      p_round_id: roundId,
+      p_player_id: player.id,
+      p_bet_amount: betAmount,
+      p_growth_rate: GROWTH_RATE,
+      p_crash_point: crashPoint,
+      p_rtp: settings.rtp,
+      p_instant_crash_rate: settings.instantCrashRate,
+      p_server_seed: serverSeed,
+      p_server_seed_hash: hashServerSeed(serverSeed),
+    });
     if (roundError) throw new Error(`Supabase crash.placeBet failed: ${roundError.message}`);
 
     const newBalance = balance - betAmount;

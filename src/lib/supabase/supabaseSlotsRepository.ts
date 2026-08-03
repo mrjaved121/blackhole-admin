@@ -148,39 +148,6 @@ export const supabaseSlotsRepository: SlotsRepository = {
     };
   },
 
-  async grantBonus({ guestId, accessToken, amount, reason }) {
-    if (!Number.isFinite(amount) || amount <= 0) throw new Error("amount must be a positive number");
-
-    const supabase = getSupabaseServerClient();
-    const player = await resolvePlayer(supabase, guestId, accessToken);
-    const newBalance = Number(player.slot_balance) + amount;
-
-    const [updateResult] = await Promise.all([
-      supabase
-        .from("players")
-        .update({ slot_balance: newBalance, last_active_at: new Date().toISOString() })
-        .eq("id", player.id),
-      (async () => {
-        const gameId = await findSlotGameId(supabase);
-        await supabase.from("transactions").insert({
-          player_id: player.id,
-          game_id: gameId ?? null,
-          type: "bonus",
-          status: "completed",
-          amount,
-          note: reason,
-        });
-      })(),
-    ]);
-    if (updateResult.error) throw new Error(`Supabase slots.grantBonus balance update failed: ${updateResult.error.message}`);
-
-    return {
-      balance: newBalance,
-      jackpot: Number(player.slot_jackpot_pot),
-      freeSpinsRemaining: Number(player.slot_free_spins_remaining),
-    };
-  },
-
   async getStats(playerId) {
     const supabase = getSupabaseServerClient();
     const { data, error } = await supabase

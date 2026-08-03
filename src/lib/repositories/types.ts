@@ -378,16 +378,6 @@ export interface SlotsRepository {
     settings: { rtp: number; minBet: number; maxBet: number };
   }): Promise<{ spin: SlotSpinPublic } & SlotState>;
 
-  /**
-   * Credits `amount` to slot_balance outside the spin flow — mission
-   * rewards, achievement/daily-bonus claims, etc. Exists because
-   * slot_balance is otherwise fully server-authoritative (see `play`); a
-   * client-only balance bump would just get overwritten by the next spin
-   * or state fetch. `reason` is freeform (e.g. `"mission:daily_spin_10"`),
-   * stored as the transaction's note for admin visibility, not validated.
-   */
-  grantBonus(params: { guestId: string; accessToken?: string; amount: number; reason: string }): Promise<SlotState>;
-
   getStats(playerId: string): Promise<SlotStats>;
 
   getHistory(playerId: string, params: { page: number; pageSize: number }): Promise<Paginated<SlotSpinEntry>>;

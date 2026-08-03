@@ -497,3 +497,76 @@ alter table reward_claims enable row level security;
 --
 --   insert into admin_profiles (user_id, name, role)
 --   values ('<auth-user-uuid>', 'Jane Doe', 'admin');
+
+-- Atomically decides "join this player's existing still-flying round, or
+-- start a fresh one" for Multiplier Climb's dual-bet-slot feature. Replaces
+-- the old JS-side read-then-insert (findJoinableRound + a separate insert
+-- in supabaseCrashRepository.placeBet), which had a real race: two placeBet
+-- calls for the same player firing concurrently (literally "tap both bet
+-- panels at once") could both read "no joinable round" before either had
+-- inserted, landing the two panels on two *different* crash points even
+-- though the app's shared graph assumes concurrent panels are always
+-- numerically identical. pg_advisory_xact_lock, keyed on the player, makes
+-- the decide-then-insert atomic for that one player's concurrent requests
+-- only — it never blocks a different player's bet.
+create or replace function crash_reserve_round(
+  p_round_id uuid,
+  p_player_id uuid,
+  p_bet_amount numeric,
+  p_growth_rate numeric,
+  p_crash_point numeric,
+  p_rtp numeric,
+  p_instant_crash_rate numeric,
+  p_server_seed text,
+  p_server_seed_hash text
+) returns crash_rounds
+language plpgsql
+as $$
+declare
+  v_existing crash_rounds;
+  v_result crash_rounds;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_player_id::text, 0));
+
+  -- Same "last 5 rounds, most recent still-joinable one" semantics as the
+  -- old findJoinableRound: a round is joinable while its hidden crash time
+  -- hasn't passed yet, regardless of whether it's already been collected
+  -- (the underlying rocket keeps climbing for anyone still riding it).
+  select cr.* into v_existing
+  from (
+    select * from crash_rounds
+    where player_id = p_player_id
+    order by started_at desc
+    limit 5
+  ) cr
+  where extract(epoch from (now() - cr.started_at)) < (ln(cr.crash_point) / p_growth_rate)
+  order by cr.started_at desc
+  limit 1;
+
+  if v_existing.id is not null then
+    insert into crash_rounds (
+      id, player_id, bet_amount, growth_rate, crash_point, rtp, instant_crash_rate,
+      server_seed, server_seed_hash, started_at, status
+    ) values (
+      p_round_id, p_player_id, p_bet_amount, p_growth_rate, v_existing.crash_point, v_existing.rtp,
+      v_existing.instant_crash_rate, v_existing.server_seed, v_existing.server_seed_hash, v_existing.started_at, 'pending'
+    )
+    returning * into v_result;
+  else
+    insert into crash_rounds (
+      id, player_id, bet_amount, growth_rate, crash_point, rtp, instant_crash_rate,
+      server_seed, server_seed_hash, started_at, status
+    ) values (
+      p_round_id, p_player_id, p_bet_amount, p_growth_rate, p_crash_point, p_rtp,
+      p_instant_crash_rate, p_server_seed, p_server_seed_hash, now(), 'pending'
+    )
+    returning * into v_result;
+  end if;
+
+  return v_result;
+end;
+$$;
+
+grant execute on function crash_reserve_round(
+  uuid, uuid, numeric, numeric, numeric, numeric, numeric, text, text
+) to service_role;

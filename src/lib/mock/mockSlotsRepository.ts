@@ -135,31 +135,6 @@ export const mockSlotsRepository: SlotsRepository = {
     };
   },
 
-  async grantBonus({ guestId, amount, reason }) {
-    await mockLatency();
-    if (!Number.isFinite(amount) || amount <= 0) throw new Error("amount must be a positive number");
-    const player = resolvePlayer(guestId);
-
-    player.slotBalance += amount;
-    player.lastActiveAt = new Date().toISOString();
-
-    const txn: Transaction = {
-      id: `tx_${randomUUID().slice(0, 8)}`,
-      playerId: player.id,
-      playerName: player.displayName,
-      type: "bonus",
-      status: "completed",
-      amount,
-      gameId: findSlotGameId(),
-      gameName: "Nova Slots",
-      note: reason,
-      createdAt: new Date().toISOString(),
-    };
-    seedTransactions.unshift(txn);
-
-    return { balance: player.slotBalance, jackpot: player.slotJackpotPot, freeSpinsRemaining: player.slotFreeSpinsRemaining };
-  },
-
   async getStats(playerId) {
     await mockLatency();
     const rows = spinHistory.filter((s) => s.playerId === playerId);
