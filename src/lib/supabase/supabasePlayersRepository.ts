@@ -1,3 +1,4 @@
+import { updatePlayerAtomic } from "@/lib/supabase/atomicBalance";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { mapPlayerRow } from "@/lib/supabase/mappers";
 import type { PlayersListParams, PlayersRepository } from "@/lib/repositories/types";
@@ -78,20 +79,19 @@ export const supabasePlayersRepository: PlayersRepository = {
     const supabase = getSupabaseServerClient();
     const { data: existing, error: findError } = await supabase
       .from("players")
-      .select("credit_balance")
+      .select("id")
       .eq("id", id)
       .maybeSingle();
     if (findError) throw new Error(`Supabase players.adjustBalance lookup failed: ${findError.message}`);
     if (!existing) throw new Error(`Player ${id} not found`);
 
-    const newBalance = Math.max(0, Number(existing.credit_balance) + amount);
-    const { data, error } = await supabase
-      .from("players")
-      .update({ credit_balance: newBalance })
-      .eq("id", id)
-      .select("*")
-      .single();
-    if (error) throw new Error(`Supabase players.adjustBalance failed: ${error.message}`);
+    // Atomic — see updatePlayerAtomic's doc comment. An admin adjustment
+    // racing a player's own concurrent bet/collect on the same account
+    // would otherwise silently lose one side's change.
+    const data = await updatePlayerAtomic(supabase, id, (fresh) => ({
+      patch: { credit_balance: Math.max(0, Number(fresh.credit_balance) + amount) },
+      guardColumn: "credit_balance",
+    }));
 
     const { error: txnError } = await supabase
       .from("transactions")

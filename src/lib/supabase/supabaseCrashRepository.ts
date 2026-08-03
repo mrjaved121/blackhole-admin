@@ -9,6 +9,7 @@ import {
   secondsUntilCrash,
 } from "@/lib/crash/engine";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
+import { updatePlayerAtomic } from "@/lib/supabase/atomicBalance";
 import { findOrCreateAccountPlayer, resolvePlayer } from "@/lib/supabase/playerResolution";
 import { supabaseCrashSettingsRepository } from "@/lib/supabase/supabaseCrashSettingsRepository";
 import type { CrashRepository } from "@/lib/repositories/types";
@@ -189,8 +190,31 @@ export const supabaseCrashRepository: CrashRepository = {
     if (!Number.isFinite(betAmount) || betAmount < settings.minBet || betAmount > settings.maxBet) {
       throw new Error(`Bet must be between ${settings.minBet} and ${settings.maxBet} credits`);
     }
-    const balance = Number(player.credit_balance);
-    if (balance < betAmount) throw new Error("Insufficient balance");
+
+    // Atomically debit the bet before creating anything — guards against
+    // the exact classic read-modify-write race this used to have: a plain
+    // `newBalance = balance - betAmount` computed from the `resolvePlayer`
+    // read above, then written back unconditionally, let two concurrent
+    // placeBet calls on the same account both read the same starting
+    // balance and both "succeed", with the second write silently
+    // clobbering the first — confirmed live, three concurrent bets only
+    // debited once. Debiting first (before the round exists) also means a
+    // rejected bet (insufficient balance) never leaves an uncharged round
+    // behind. See updatePlayerAtomic's doc comment.
+    const updatedPlayer = await updatePlayerAtomic(supabase, player.id, (fresh) => {
+      const freshBalance = Number(fresh.credit_balance);
+      if (freshBalance < betAmount) throw new Error("Insufficient balance");
+      return {
+        patch: {
+          credit_balance: freshBalance - betAmount,
+          total_wagered: Number(fresh.total_wagered) + betAmount,
+          games_played: Number(fresh.games_played) + 1,
+          last_active_at: new Date().toISOString(),
+        },
+        guardColumn: "credit_balance",
+      };
+    });
+    const newBalance = Number(updatedPlayer.credit_balance);
 
     // The round id feeds the crash-point HMAC, so it's minted here rather
     // than left to Postgres's default so we can compute a candidate
@@ -219,21 +243,9 @@ export const supabaseCrashRepository: CrashRepository = {
     });
     if (roundError) throw new Error(`Supabase crash.placeBet failed: ${roundError.message}`);
 
-    const newBalance = balance - betAmount;
-    // These four don't depend on each other's results — the live-bet feed
-    // row, the balance debit, the wager transaction log, and the games
-    // aggregate all only need what's already known (round/player/gameId).
-    const [, updateResult] = await Promise.all([
+    // These two don't depend on each other's results.
+    await Promise.all([
       recordLiveBetPlaced(supabase, { id: roundId, player_id: player.id, bet_amount: betAmount }, player.display_name),
-      supabase
-        .from("players")
-        .update({
-          credit_balance: newBalance,
-          total_wagered: Number(player.total_wagered) + betAmount,
-          games_played: Number(player.games_played) + 1,
-          last_active_at: new Date().toISOString(),
-        })
-        .eq("id", player.id),
       supabase.from("transactions").insert({
         player_id: player.id,
         game_id: gameId ?? null,
@@ -243,9 +255,6 @@ export const supabaseCrashRepository: CrashRepository = {
       }),
       gameId ? incrementGameStats(supabase, gameId, { total_sessions: 1, total_wagered: betAmount }) : Promise.resolve(),
     ]);
-    if (updateResult.error) {
-      throw new Error(`Supabase crash.placeBet balance update failed: ${updateResult.error.message}`);
-    }
 
     return { round: toPublic(round as CrashRoundRow), balance: newBalance };
   },
@@ -290,13 +299,23 @@ export const supabaseCrashRepository: CrashRepository = {
     if (updateRoundError) throw new Error(`Supabase crash.collect update failed: ${updateRoundError.message}`);
     if (!updatedRound) throw new Error("Round already resolved");
 
-    const newBalance = Number(player.credit_balance) + payout;
-    const [, balanceResult] = await Promise.all([
+    // Atomic credit — see updatePlayerAtomic's doc comment. The round-level
+    // `.eq("status", "pending")` guard above already stops this exact round
+    // from being paid out twice, but the balance write itself is still a
+    // separate operation that a concurrent placeBet/collect on a *different*
+    // round for this same account (e.g. the other dual-slot panel) could
+    // otherwise race and clobber.
+    const updatedPlayer = await updatePlayerAtomic(supabase, player.id, (fresh) => ({
+      patch: {
+        credit_balance: Number(fresh.credit_balance) + payout,
+        last_active_at: new Date().toISOString(),
+      },
+      guardColumn: "credit_balance",
+    }));
+    const newBalance = Number(updatedPlayer.credit_balance);
+
+    await Promise.all([
       recordLiveBetResolved(supabase, roundId, "won", multiplier, payout),
-      supabase
-        .from("players")
-        .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
-        .eq("id", player.id),
       supabase.from("transactions").insert({
         player_id: player.id,
         game_id: gameId ?? null,
@@ -306,9 +325,6 @@ export const supabaseCrashRepository: CrashRepository = {
       }),
       gameId ? incrementGameStats(supabase, gameId, { total_payout: payout }) : Promise.resolve(),
     ]);
-    if (balanceResult.error) {
-      throw new Error(`Supabase crash.collect balance update failed: ${balanceResult.error.message}`);
-    }
 
     return { round: toPublic(updatedRound as CrashRoundRow), balance: newBalance };
   },
@@ -489,19 +505,16 @@ export const supabaseCrashRepository: CrashRepository = {
       if (updateError) throw new Error(`Supabase crash.emergencyStopAll update failed: ${updateError.message}`);
       if (!updatedRound) continue; // already resolved by something else (e.g. a collect that raced this) — skip
 
-      const { data: playerRow, error: playerError } = await supabase
-        .from("players")
-        .select("credit_balance")
-        .eq("id", round.player_id)
-        .single();
-      if (playerError) throw new Error(`Supabase crash.emergencyStopAll player lookup failed: ${playerError.message}`);
-
-      const newBalance = Number(playerRow.credit_balance) + betAmount;
-      const { error: balanceError } = await supabase
-        .from("players")
-        .update({ credit_balance: newBalance, last_active_at: new Date().toISOString() })
-        .eq("id", round.player_id);
-      if (balanceError) throw new Error(`Supabase crash.emergencyStopAll balance update failed: ${balanceError.message}`);
+      // Atomic credit — a player's own concurrent placeBet/collect could
+      // otherwise race this refund the same way it could race any other
+      // balance write. See updatePlayerAtomic's doc comment.
+      await updatePlayerAtomic(supabase, round.player_id, (fresh) => ({
+        patch: {
+          credit_balance: Number(fresh.credit_balance) + betAmount,
+          last_active_at: new Date().toISOString(),
+        },
+        guardColumn: "credit_balance",
+      }));
 
       await supabase.from("transactions").insert({
         player_id: round.player_id,

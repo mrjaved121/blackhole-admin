@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { updatePlayerAtomic } from "@/lib/supabase/atomicBalance";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { resolvePlayer } from "@/lib/supabase/playerResolution";
 import { computeMetricValue } from "@/lib/rewards/progress";
@@ -366,25 +367,29 @@ export const supabaseRewardsRepository: RewardsRepository = {
       throw new Error(`Supabase rewards.claim(record) failed: ${claimError.message}`);
     }
 
-    const newSlotBalance = Number(player.slot_balance) + rewardCoins;
+    // Atomic credit — see updatePlayerAtomic's doc comment. The
+    // reward_claims unique constraint above already stops this exact
+    // reward from being claimed twice; this guards the balance write
+    // itself against racing a concurrent spin or a different claim on the
+    // same account.
+    const updatedPlayer = await updatePlayerAtomic(supabase, player.id, (fresh) => ({
+      patch: {
+        slot_balance: Number(fresh.slot_balance) + rewardCoins,
+        last_active_at: new Date().toISOString(),
+      },
+      guardColumn: "slot_balance",
+    }));
+    const newSlotBalance = Number(updatedPlayer.slot_balance);
+
     const gameId = await findSlotGameId(supabase);
-    const [updateResult] = await Promise.all([
-      supabase
-        .from("players")
-        .update({ slot_balance: newSlotBalance, last_active_at: new Date().toISOString() })
-        .eq("id", player.id),
-      supabase.from("transactions").insert({
-        player_id: player.id,
-        game_id: gameId ?? null,
-        type: "bonus",
-        status: "completed",
-        amount: rewardCoins,
-        note: `${catalogType}:${catalogId}`,
-      }),
-    ]);
-    if (updateResult.error) {
-      throw new Error(`Supabase rewards.claim(balance update) failed: ${updateResult.error.message}`);
-    }
+    await supabase.from("transactions").insert({
+      player_id: player.id,
+      game_id: gameId ?? null,
+      type: "bonus",
+      status: "completed",
+      amount: rewardCoins,
+      note: `${catalogType}:${catalogId}`,
+    });
 
     return { rewardCoins, newSlotBalance };
   },

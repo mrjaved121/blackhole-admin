@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { updatePlayerAtomic } from "@/lib/supabase/atomicBalance";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { mapGameRoundRow } from "@/lib/supabase/mappers";
 import { resolvePlayer } from "@/lib/supabase/playerResolution";
@@ -23,24 +24,33 @@ export const supabaseGameRoundRepository: GameRoundRepository = {
     if (balance < bet) throw new Error("Insufficient balance");
 
     // Decide the outcome only after the balance check, so a rejected bet
-    // never consumes an RNG draw.
+    // never consumes an RNG draw. Fixed once here — only the balance write
+    // below retries under contention, never the RNG itself.
     const { result, winAmount } = resolveGameRoundOutcome(gameType, bet, settings);
-    const newBalance = balance - bet + winAmount;
 
-    // The balance debit, the round-history insert, the wager transaction,
-    // and the games-aggregate read are all independent of each other's
-    // results — batching them cuts this call's critical path from up to 8
-    // sequential Supabase round-trips down to about 3.
-    const [balanceResult, roundResult, wagerResult, gameRow] = await Promise.all([
-      supabase
-        .from("players")
-        .update({
-          credit_balance: newBalance,
-          total_wagered: Number(player.total_wagered) + bet,
-          games_played: Number(player.games_played) + 1,
+    // Atomic debit+credit in one write — see updatePlayerAtomic's doc
+    // comment for the read-modify-write race this replaces (confirmed
+    // live: concurrent requests on one account could each read the same
+    // starting balance and the second write would silently clobber the
+    // first, losing a deduction while still returning a valid outcome).
+    const updatedPlayer = await updatePlayerAtomic(supabase, player.id, (fresh) => {
+      const freshBalance = Number(fresh.credit_balance);
+      if (freshBalance < bet) throw new Error("Insufficient balance");
+      return {
+        patch: {
+          credit_balance: freshBalance - bet + winAmount,
+          total_wagered: Number(fresh.total_wagered) + bet,
+          games_played: Number(fresh.games_played) + 1,
           last_active_at: new Date().toISOString(),
-        })
-        .eq("id", player.id),
+        },
+        guardColumn: "credit_balance",
+      };
+    });
+    const newBalance = Number(updatedPlayer.credit_balance);
+
+    // The round-history insert, the wager transaction, and the
+    // games-aggregate read are all independent of each other's results.
+    const [roundResult, wagerResult, gameRow] = await Promise.all([
       supabase
         .from("game_rounds")
         .insert({ player_id: player.id, game_type: gameType, bet_amount: bet, win_amount: winAmount, result })
@@ -57,9 +67,6 @@ export const supabaseGameRoundRepository: GameRoundRepository = {
         ? supabase.from("games").select("total_sessions, total_wagered, total_payout").eq("id", gameId).maybeSingle()
         : Promise.resolve(null),
     ]);
-    if (balanceResult.error) {
-      throw new Error(`Supabase gameRound.play balance update failed: ${balanceResult.error.message}`);
-    }
     if (roundResult.error) throw new Error(`Supabase gameRound.play round insert failed: ${roundResult.error.message}`);
 
     let transactionId = roundResult.data.id as string;

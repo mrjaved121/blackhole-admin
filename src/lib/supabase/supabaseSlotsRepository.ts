@@ -7,6 +7,7 @@ import {
   JACKPOT_SEED,
   spinSlots,
 } from "@/lib/games/slots";
+import { updatePlayerAtomic } from "@/lib/supabase/atomicBalance";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import { mapSlotSpinRow } from "@/lib/supabase/mappers";
 import { resolvePlayer } from "@/lib/supabase/playerResolution";
@@ -42,48 +43,68 @@ export const supabaseSlotsRepository: SlotsRepository = {
     const betCharged = isFreeSpin ? 0 : bet;
     if (!isFreeSpin && bet > Number(player.slot_balance)) throw new Error("Insufficient balance");
 
+    // RNG outcome decided once here — never re-rolled on retry, only the
+    // balance/jackpot/free-spins/loss-streak write below retries under
+    // contention. See updatePlayerAtomic's doc comment for the
+    // read-modify-write race this replaces (the same bug confirmed live
+    // on Multiplier Climb: concurrent requests on one account can each
+    // read the same starting values and the last write wins, silently
+    // discarding the others' deductions).
     const outcome = spinSlots({ bet, payoutMultiplier: isFreeSpin ? FREE_SPINS_MULTIPLIER : 1.0, rtp: settings.rtp });
 
-    let jackpotPot = Number(player.slot_jackpot_pot);
+    // Captured from inside the atomic attempt that actually succeeds —
+    // computeUpdate may run more than once under contention, but only the
+    // winning attempt's values matter, and each attempt overwrites these
+    // before updatePlayerAtomic returns.
+    let jackpotPot = 0;
     let jackpotPayout = 0;
-    if (outcome.isJackpot) {
-      jackpotPayout = jackpotPot;
-      jackpotPot = JACKPOT_SEED;
-    } else {
-      jackpotPot += Math.round(bet * JACKPOT_CONTRIBUTION_RATE);
-    }
-    const totalPayout = outcome.totalPayout + jackpotPayout;
-    const won = totalPayout > 0;
+    let totalPayout = 0;
+    let freeSpinsRemaining = 0;
 
-    let lossStreak = won ? 0 : Number(player.slot_loss_streak) + 1;
-    let freeSpinsRemaining = isFreeSpin
-      ? Number(player.slot_free_spins_remaining) - 1
-      : Number(player.slot_free_spins_remaining);
-    if (lossStreak >= FREE_SPINS_TRIGGER_COUNT) {
-      freeSpinsRemaining += FREE_SPINS_AWARDED;
-      lossStreak = 0;
-    }
+    const updatedPlayer = await updatePlayerAtomic(supabase, player.id, (fresh) => {
+      const freshBalance = Number(fresh.slot_balance);
+      if (!isFreeSpin && freshBalance < bet) throw new Error("Insufficient balance");
 
-    const newBalance = Number(player.slot_balance) - betCharged + totalPayout;
-    const middleRow = outcome.grid[1];
+      jackpotPot = Number(fresh.slot_jackpot_pot);
+      jackpotPayout = 0;
+      if (outcome.isJackpot) {
+        jackpotPayout = jackpotPot;
+        jackpotPot = JACKPOT_SEED;
+      } else {
+        jackpotPot += Math.round(bet * JACKPOT_CONTRIBUTION_RATE);
+      }
+      totalPayout = outcome.totalPayout + jackpotPayout;
+      const won = totalPayout > 0;
 
-    // Balance debit, spin-history log, wager/payout transactions, and the
-    // games-aggregate read are all independent of each other's results —
-    // batching them cuts this call's critical path from up to 8 sequential
-    // Supabase round-trips down to about 3.
-    const [updateResult, historyResult, , , gameRow] = await Promise.all([
-      supabase
-        .from("players")
-        .update({
-          slot_balance: newBalance,
+      let lossStreak = won ? 0 : Number(fresh.slot_loss_streak) + 1;
+      freeSpinsRemaining = isFreeSpin
+        ? Math.max(0, Number(fresh.slot_free_spins_remaining) - 1)
+        : Number(fresh.slot_free_spins_remaining);
+      if (lossStreak >= FREE_SPINS_TRIGGER_COUNT) {
+        freeSpinsRemaining += FREE_SPINS_AWARDED;
+        lossStreak = 0;
+      }
+
+      return {
+        patch: {
+          slot_balance: freshBalance - betCharged + totalPayout,
           slot_jackpot_pot: jackpotPot,
           slot_free_spins_remaining: freeSpinsRemaining,
           slot_loss_streak: lossStreak,
-          total_wagered: Number(player.total_wagered) + betCharged,
-          games_played: Number(player.games_played) + 1,
+          total_wagered: Number(fresh.total_wagered) + betCharged,
+          games_played: Number(fresh.games_played) + 1,
           last_active_at: new Date().toISOString(),
-        })
-        .eq("id", player.id),
+        },
+        guardColumn: "slot_balance",
+      };
+    });
+    const newBalance = Number(updatedPlayer.slot_balance);
+    const middleRow = outcome.grid[1];
+    const won = totalPayout > 0;
+
+    // Spin-history log, wager/payout transactions, and the games-aggregate
+    // read are all independent of each other's results.
+    const [historyResult, , , gameRow] = await Promise.all([
       supabase.from("spin_history").insert({
         player_id: player.id,
         bet: betCharged,
@@ -115,7 +136,6 @@ export const supabaseSlotsRepository: SlotsRepository = {
         ? supabase.from("games").select("total_sessions, total_wagered, total_payout").eq("id", gameId).maybeSingle()
         : Promise.resolve(null),
     ]);
-    if (updateResult.error) throw new Error(`Supabase slots.play balance update failed: ${updateResult.error.message}`);
     if (historyResult.error) {
       throw new Error(`Supabase slots.play history insert failed: ${historyResult.error.message}`);
     }
